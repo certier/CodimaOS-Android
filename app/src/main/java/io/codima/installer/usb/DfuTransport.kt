@@ -20,13 +20,14 @@ object DfuTransport {
 
     suspend fun waitForOpeniBoot(
         usbHost: UsbHostController,
-        timeoutMs: Long = 25_000L,
+        timeoutMs: Long = 60_000L,
     ): UsbSession {
         return usbHost.acquire(
             vid = UsbIds.OPENIBOOT_VID,
             pid = UsbIds.OPENIBOOT_PID,
             timeoutMs = timeoutMs,
-            pollIntervalMs = 250L,
+            pollIntervalMs = 50L,
+            permissionTimeoutMs = timeoutMs,
             notFoundMessage = "openiBoot did not enumerate (0525:1280). " +
                 "The DFU upload may have failed, or the Apple TV is not an AppleTV2,1.",
         )
