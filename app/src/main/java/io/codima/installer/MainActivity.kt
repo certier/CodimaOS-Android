@@ -19,6 +19,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        viewModel.handleUsbIntent(intent)
 
         setContent {
             val state by viewModel.uiState.collectAsState()
@@ -54,6 +55,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        viewModel.handleUsbIntent(intent)
         viewModel.refreshUsbStatus()
     }
 }
