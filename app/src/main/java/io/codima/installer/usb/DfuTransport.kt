@@ -91,6 +91,7 @@ object DfuTransport {
         image: ByteArray,
         controlOut: (requestType: Int, request: Int, value: Int, index: Int, data: ByteArray?, timeoutMs: Int) -> Int,
         onProgress: ((sent: Int, total: Int) -> Unit)? = null,
+        onProtocolStep: ((String) -> Unit)? = null,
     ) {
         require(image.isNotEmpty()) { "openiBoot image is empty" }
         var offset = 0
@@ -106,9 +107,13 @@ object DfuTransport {
         }
 
         // Finish the image, invoke SHAtter's custom execution request, then abort.
+        onProtocolStep?.invoke("openiBoot image data transferred; finalizing DFU download")
         controlOut(0x21, 1, 0, 0, null, 1000)
+        onProtocolStep?.invoke("DFU download finalized; sending Apple A4 boot request (0x21/8)")
         controlOut(0x21, 8, 0, 0, null, 1000)
+        onProtocolStep?.invoke("Apple A4 boot request sent; clearing DFU state (0x21/4)")
         controlOut(0x21, 4, 0, 0, null, 1000)
+        onProtocolStep?.invoke("DFU state cleared; waiting for USB re-enumeration")
     }
 
     private fun sendOpeniBootImage(
@@ -118,7 +123,7 @@ object DfuTransport {
     ) {
         uploadOpeniBootProtocol(image, { requestType, request, value, index, data, timeout ->
             session.controlOut(requestType, request, value, index, data, timeout)
-        }, onProgress)
+        }, onProgress, log)
     }
 
     fun uploadBootloader(
