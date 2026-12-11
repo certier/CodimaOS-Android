@@ -26,45 +26,61 @@ class OibcClient private constructor(
 
         fun open(session: UsbSession): OibcClient {
             if (session.device.interfaceCount < 1) {
+                session.close()
                 throw CodimaException("openiBoot device exposes no USB interfaces")
             }
+
+            // The reference OiBC client selects configuration here, separately
+            // from the DFU acquisition path. Match its best-effort behavior.
+            if (session.device.configurationCount > 0) {
+                runCatching {
+                    session.connection.setConfiguration(session.device.getConfiguration(0))
+                }
+            }
+
             val intf = session.device.getInterface(0)
             if (!session.connection.claimInterface(intf, true)) {
+                session.close()
                 throw CodimaException(
                     "Could not claim the openiBoot USB interface. Reconnect the cable and retry."
                 )
             }
 
-            var outEp: UsbEndpoint? = null
-            var inEp: UsbEndpoint? = null
-            for (i in 0 until intf.endpointCount) {
-                val ep = intf.getEndpoint(i)
-                if (ep.address == SEND_EP &&
-                    ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
-                    ep.direction == UsbConstants.USB_DIR_OUT
-                ) outEp = ep
-                if (ep.address == RECV_EP &&
-                    ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
-                    ep.direction == UsbConstants.USB_DIR_IN
-                ) inEp = ep
-            }
-            // Fallback by direction/type if descriptors differ slightly
-            if (outEp == null || inEp == null) {
+            try {
+                var outEp: UsbEndpoint? = null
+                var inEp: UsbEndpoint? = null
                 for (i in 0 until intf.endpointCount) {
                     val ep = intf.getEndpoint(i)
-                    if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK) {
-                        if (ep.direction == UsbConstants.USB_DIR_OUT && outEp == null) outEp = ep
-                        if (ep.direction == UsbConstants.USB_DIR_IN && inEp == null) inEp = ep
+                    if (ep.address == SEND_EP &&
+                        ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
+                        ep.direction == UsbConstants.USB_DIR_OUT
+                    ) outEp = ep
+                    if (ep.address == RECV_EP &&
+                        ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
+                        ep.direction == UsbConstants.USB_DIR_IN
+                    ) inEp = ep
+                }
+                // Preserve compatibility with descriptor variants, but prefer
+                // the protocol's documented 0x02 OUT / 0x81 IN endpoints.
+                if (outEp == null || inEp == null) {
+                    for (i in 0 until intf.endpointCount) {
+                        val ep = intf.getEndpoint(i)
+                        if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK) {
+                            if (ep.direction == UsbConstants.USB_DIR_OUT && outEp == null) outEp = ep
+                            if (ep.direction == UsbConstants.USB_DIR_IN && inEp == null) inEp = ep
+                        }
                     }
                 }
-            }
 
-            if (outEp == null || inEp == null) {
-                session.connection.releaseInterface(intf)
-                throw CodimaException("openiBoot bulk endpoints (0x02 / 0x81) not found")
+                if (outEp == null || inEp == null) {
+                    throw CodimaException("openiBoot bulk endpoints (0x02 / 0x81) not found")
+                }
+                return OibcClient(session, intf, outEp, inEp)
+            } catch (t: Throwable) {
+                runCatching { session.connection.releaseInterface(intf) }
+                session.close()
+                throw t
             }
-
-            return OibcClient(session, intf, outEp, inEp)
         }
     }
 
