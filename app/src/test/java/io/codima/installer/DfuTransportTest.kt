@@ -1,0 +1,62 @@
+package io.codima.installer.usb
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DfuTransportTest {
+    @Test
+    fun openiBootUsesAppleA4ShatterRequestSequence() {
+        data class Transfer(
+            val requestType: Int,
+            val request: Int,
+            val value: Int,
+            val index: Int,
+            val length: Int,
+        )
+        val calls = mutableListOf<Transfer>()
+        val image = ByteArray(5) { it.toByte() }
+
+        DfuTransport.uploadOpeniBootProtocol(image) { type, request, value, index, data, _ ->
+            calls += Transfer(type, request, value, index, data?.size ?: 0)
+            data?.size ?: 0
+        }
+
+        assertEquals(
+            listOf(
+                Transfer(0x21, 1, 0, 0, 5),
+                Transfer(0x21, 1, 0, 0, 0),
+                Transfer(0x21, 8, 0, 0, 0),
+                Transfer(0x21, 4, 0, 0, 0),
+            ),
+            calls,
+        )
+    }
+
+    @Test
+    fun openiBootSplitsImageInto2048ByteChunks() {
+        val lengths = mutableListOf<Int>()
+        val image = ByteArray(276_744)
+
+        DfuTransport.uploadOpeniBootProtocol(image) { type, request, value, index, data, _ ->
+            assertEquals(0x21, type)
+            assertEquals(1, request)
+            assertEquals(0, value)
+            assertEquals(0, index)
+            lengths += data?.size ?: 0
+            data?.size ?: 0
+        }
+
+        assertEquals(137, lengths.size) // 136 data blocks + final zero-length DNLOAD
+        assertTrue(lengths.take(135).all { it == 2048 })
+        assertEquals(264, lengths[135])
+        assertEquals(0, lengths[136])
+    }
+
+    @Test(expected = CodimaException::class)
+    fun openiBootRejectsShortDataTransfer() {
+        DfuTransport.uploadOpeniBootProtocol(ByteArray(8)) { _, _, _, _, data, _ ->
+            if (data == null) 0 else data.size - 1
+        }
+    }
+}
