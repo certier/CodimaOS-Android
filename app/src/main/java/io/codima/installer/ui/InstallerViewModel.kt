@@ -80,27 +80,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                         usbIntent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
                     }
                     if (device != null && isCodimaUsbDevice(device)) {
-                        appendLog(
-                            "USB device attached: %04x:%04x; requesting permission immediately"
-                                .format(device.vendorId, device.productId)
-                        )
-                        // Request as soon as Android reports the new interface. The install
-                        // polling loop shares this request through UsbHostController.
-                        viewModelScope.launch(Dispatchers.IO) {
-                            runCatching {
-                                val granted = usbHost.requestPermission(device, timeoutMs = 60_000L)
-                                appendLog(
-                                    if (granted) {
-                                        "USB permission granted for %04x:%04x".format(device.vendorId, device.productId)
-                                    } else {
-                                        "USB permission was not granted for %04x:%04x".format(device.vendorId, device.productId)
-                                    }
-                                )
-                            }.onFailure {
-                                appendLog("USB permission request failed: ${it.message ?: it.javaClass.simpleName}")
-                            }
-                            refreshUsbStatus()
-                        }
+                        requestPermissionForDevice(device)
                     } else {
                         refreshUsbStatus()
                     }
@@ -124,6 +104,45 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     private fun isCodimaUsbDevice(device: UsbDevice): Boolean =
         (device.vendorId == UsbIds.APPLE_VID && device.productId == UsbIds.DFU_PID) ||
             (device.vendorId == UsbIds.OPENIBOOT_VID && device.productId == UsbIds.OPENIBOOT_PID)
+
+    /** Handle the USB attach intent used to launch the app from Android's device filter. */
+    fun handleUsbIntent(intent: Intent?) {
+        val usbIntent = intent ?: return
+        if (usbIntent.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
+        val device = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            usbIntent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            usbIntent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+        }
+        if (device != null && isCodimaUsbDevice(device)) {
+            requestPermissionForDevice(device)
+        }
+    }
+
+    private fun requestPermissionForDevice(device: UsbDevice) {
+        appendLog(
+            "USB device attached: %04x:%04x; requesting permission immediately"
+                .format(device.vendorId, device.productId)
+        )
+        // Request as soon as Android reports the new interface. The install
+        // polling loop shares this request through UsbHostController.
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val granted = usbHost.requestPermission(device, timeoutMs = 60_000L)
+                appendLog(
+                    if (granted) {
+                        "USB permission granted for %04x:%04x".format(device.vendorId, device.productId)
+                    } else {
+                        "USB permission was not granted for %04x:%04x".format(device.vendorId, device.productId)
+                    }
+                )
+            }.onFailure {
+                appendLog("USB permission request failed: ${it.message ?: it.javaClass.simpleName}")
+            }
+            refreshUsbStatus()
+        }
+    }
 
     init {
         usbHost.register()
