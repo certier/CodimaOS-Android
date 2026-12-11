@@ -163,4 +163,42 @@ class BundleLoaderTest {
         )
         assertArrayEquals(combined, bundle.resolveKernelBytes())
     }
+    @Test(expected = CodimaException::class)
+    fun rejectsBundleForDifferentDevice() {
+        val files = buildSampleFiles().toMutableMap()
+        val manifest = String(files["./manifest.json"]!!)
+            .replace("\"device\": \"AppleTV2,1\"", "\"device\": \"AppleTV1,1\"")
+            .toByteArray()
+        files["./manifest.json"] = manifest
+        val tarBytes = makeTarBytes(files)
+        val gzBaos = ByteArrayOutputStream()
+        GzipCompressorOutputStream(gzBaos).use { it.write(tarBytes) }
+
+        BundleLoader.loadFromStream(
+            rawStream = ByteArrayInputStream(gzBaos.toByteArray()),
+            archiveName = "wrong-device.tar.gz",
+            destDir = File(tempFolder.root, "out-wrong-device"),
+            verifyChecksums = false,
+        )
+    }
+
+    @Test(expected = CodimaException::class)
+    fun rejectsTraversalInManifestChecksumPath() {
+        val files = buildSampleFiles().toMutableMap()
+        val manifest = String(files["./manifest.json"]!!)
+            .replace("\"zImage\":", "\"../zImage\":")
+            .toByteArray()
+        files["./manifest.json"] = manifest
+        val tarBytes = makeTarBytes(files)
+        val gzBaos = ByteArrayOutputStream()
+        GzipCompressorOutputStream(gzBaos).use { it.write(tarBytes) }
+
+        BundleLoader.loadFromStream(
+            rawStream = ByteArrayInputStream(gzBaos.toByteArray()),
+            archiveName = "unsafe-manifest.tar.gz",
+            destDir = File(tempFolder.root, "out-unsafe-manifest"),
+            verifyChecksums = true,
+        )
+    }
+
 }
