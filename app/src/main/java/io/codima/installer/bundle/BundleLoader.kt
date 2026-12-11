@@ -37,8 +37,11 @@ class CodimaBundle(
     private fun pick(vararg names: String): File? {
         for (name in names) {
             if (name.isBlank()) continue
-            val candidate = File(root, name)
-            if (candidate.isFile && candidate.length() > 0L) {
+            val base = root.canonicalFile
+            val candidate = File(base, name).canonicalFile
+            if (candidate.path.startsWith(base.path + File.separator) &&
+                candidate.isFile && candidate.length() > 0L
+            ) {
                 return candidate
             }
         }
@@ -390,6 +393,14 @@ object BundleLoader {
 
     internal fun parseManifest(jsonText: String): BundleManifest {
         val obj = JSONObject(jsonText)
+        fun safeManifestPath(key: String, default: String): String {
+            val raw = obj.optString(key, default)
+            val clean = sanitizeEntryPath(raw)
+            if (clean.isEmpty() || clean != raw) {
+                throw CodimaException("Unsafe or invalid '$key' path in bundle manifest: $raw")
+            }
+            return clean
+        }
         val filesObj = obj.optJSONObject("files")
         val files = linkedMapOf<String, String>()
         if (filesObj != null) {
@@ -405,10 +416,10 @@ object BundleLoader {
             device = obj.optString("device", ""),
             board = obj.optString("board", ""),
             soc = obj.optString("soc", ""),
-            kernel = obj.optString("kernel", "zImage"),
-            dtb = obj.optString("dtb", "s5l8930-apple-k66.dtb"),
-            bootloader = obj.optString("bootloader", "openiboot_appletv2g_0.3.bin"),
-            bootloaderDisplay = obj.optString("bootloader_display", "openiboot_appletv2g_0.3_display.bin"),
+            kernel = safeManifestPath("kernel", "zImage"),
+            dtb = safeManifestPath("dtb", "s5l8930-apple-k66.dtb"),
+            bootloader = safeManifestPath("bootloader", "openiboot_appletv2g_0.3.bin"),
+            bootloaderDisplay = safeManifestPath("bootloader_display", "openiboot_appletv2g_0.3_display.bin"),
             initramfs = obj.optString("initramfs", "embedded"),
             commit = obj.optString("commit", ""),
             builtAt = obj.optString("built_at", ""),
