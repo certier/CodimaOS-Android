@@ -70,13 +70,14 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val usbAttachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
+            val usbIntent = intent ?: return
+            when (usbIntent.action) {
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                     val device = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                        usbIntent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
                     } else {
                         @Suppress("DEPRECATION")
-                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                        usbIntent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
                     }
                     if (device != null && isCodimaUsbDevice(device)) {
                         appendLog(
