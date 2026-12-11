@@ -232,7 +232,10 @@ class UsbHostController(context: Context) {
         }
     }
 
-    suspend fun openDevice(device: UsbDevice): UsbSession {
+    suspend fun openDevice(
+        device: UsbDevice,
+        selectConfiguration: Boolean = false,
+    ): UsbSession {
         if (!usbManager.hasPermission(device)) {
             val granted = requestPermission(device)
             if (!granted) {
@@ -245,21 +248,13 @@ class UsbHostController(context: Context) {
         val conn = usbManager.openDevice(device)
             ?: throw CodimaException("Failed to open USB device ${device.deviceName}")
 
-        // PyUSB's reference installer calls set_configuration() before issuing
-        // interface-recipient DFU requests and before using the openiBoot
-        // endpoints. Android does not reliably select a USB configuration when
-        // openDevice() is called, so mirror that setup explicitly.
-        if (device.configurationCount > 0) {
+        // Match the reference PyUSB lifecycle: select the initial DFU
+        // configuration once, but do not issue SET_CONFIGURATION on every
+        // SHAtter reacquisition after USB resets/re-enumeration. PyUSB also
+        // tolerates configuration-selection errors on these Apple devices.
+        if (selectConfiguration && device.configurationCount > 0) {
             val configuration = device.getConfiguration(0)
-            if (!conn.setConfiguration(configuration)) {
-                conn.close()
-                throw CodimaException(
-                    "Could not select USB configuration ${configuration.id} for " +
-                        "${device.vendorId.toString(16).padStart(4, '0')}:" +
-                        device.productId.toString(16).padStart(4, '0') +
-                        ". Reconnect the Apple TV and retry."
-                )
-            }
+            runCatching { conn.setConfiguration(configuration) }
         }
         return UsbSession(device, conn)
     }
@@ -271,6 +266,7 @@ class UsbHostController(context: Context) {
         timeoutMs: Long = 8_000L,
         pollIntervalMs: Long = 100L,
         permissionTimeoutMs: Long = 60_000L,
+        selectConfiguration: Boolean = false,
         notFoundMessage: String,
     ): UsbSession {
         val deadline = System.currentTimeMillis() + timeoutMs
@@ -288,7 +284,7 @@ class UsbHostController(context: Context) {
                     }
                 }
                 val session = try {
-                    openDevice(dev)
+                    openDevice(dev, selectConfiguration = selectConfiguration)
                 } catch (e: CodimaException) {
                     // A transient detach during DFU -> openiBoot re-enumeration
                     // is normal. Keep polling until the requested VID:PID appears.
