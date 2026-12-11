@@ -11,6 +11,7 @@ object DfuTransport {
         pid = UsbIds.DFU_PID,
         timeoutMs = timeoutMs,
         pollIntervalMs = 250L,
+        selectConfiguration = true,
         notFoundMessage = "No Apple TV in DFU mode (05ac:1227) found.\n" +
             "Put the Apple TV in DFU mode: unplug power, hold Menu + Play/Pause on the remote, " +
             "reconnect power, and keep holding for ~7 seconds until the LED flashes rapidly.",
