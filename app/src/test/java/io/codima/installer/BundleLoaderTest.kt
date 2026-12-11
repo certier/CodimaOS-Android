@@ -151,6 +151,9 @@ class BundleLoaderTest {
         val combined = "COMBINED_KERNEL_DTB".toByteArray()
         val files = buildSampleFiles().toMutableMap()
         files["./codima-zimage-dtb"] = combined
+        val manifest = String(files["./manifest.json"]!!)
+            .replace("\"files\": {", "\"files\": {\n                \"codima-zimage-dtb\": \"${sha256(combined)}\",")
+        files["./manifest.json"] = manifest.toByteArray()
         val tarBytes = makeTarBytes(files)
         val xzBaos = ByteArrayOutputStream()
         XZOutputStream(xzBaos, LZMA2Options(1)).use { it.write(tarBytes) }
