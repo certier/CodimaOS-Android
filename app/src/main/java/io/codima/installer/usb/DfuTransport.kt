@@ -144,10 +144,11 @@ object DfuTransport {
         session: UsbSession,
         image: ByteArray,
         onProgress: ((sent: Int, total: Int) -> Unit)? = null,
+        onProtocolStep: ((String) -> Unit)? = null,
     ) {
         uploadOpeniBootProtocol(image, { requestType, request, value, index, data, timeout ->
             session.controlOut(requestType, request, value, index, data, timeout)
-        }, onProgress, log)
+        }, onProgress, onProtocolStep)
     }
 
     fun uploadBootloader(
@@ -157,7 +158,7 @@ object DfuTransport {
         onProgress: ((sent: Int, total: Int) -> Unit)? = null,
     ) {
         log("uploading openiBoot (${imageBytes.size} bytes) using Apple A4 SHAtter boot sequence")
-        sendOpeniBootImage(session, imageBytes, onProgress)
+        sendOpeniBootImage(session, imageBytes, onProgress, log)
         log("openiBoot upload requests sent; waiting for openiBoot USB re-enumeration (0525:1280)")
     }
 }
