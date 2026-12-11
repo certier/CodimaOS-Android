@@ -204,4 +204,23 @@ class BundleLoaderTest {
         )
     }
 
+    @Test(expected = CodimaException::class)
+    fun rejectsTraversalInManifestAssetPathEvenWhenChecksumsAreSkipped() {
+        val files = buildSampleFiles().toMutableMap()
+        val manifest = String(files["./manifest.json"]!!)
+            .replace("\"kernel\": \"zImage\"", "\"kernel\": \"../outside-kernel\"")
+            .toByteArray()
+        files["./manifest.json"] = manifest
+        val tarBytes = makeTarBytes(files)
+        val gzBaos = ByteArrayOutputStream()
+        GzipCompressorOutputStream(gzBaos).use { it.write(tarBytes) }
+
+        BundleLoader.loadFromStream(
+            rawStream = ByteArrayInputStream(gzBaos.toByteArray()),
+            archiveName = "unsafe-asset-path.tar.gz",
+            destDir = File(tempFolder.root, "out-unsafe-asset-path"),
+            verifyChecksums = false,
+        )
+    }
+
 }
