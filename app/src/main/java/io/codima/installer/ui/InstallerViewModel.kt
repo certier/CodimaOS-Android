@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.PowerManager
@@ -69,9 +70,59 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val usbAttachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            refreshUsbStatus()
+            when (intent?.action) {
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    val device = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                    }
+                    if (device != null && isCodimaUsbDevice(device)) {
+                        appendLog(
+                            "USB device attached: %04x:%04x; requesting permission immediately"
+                                .format(device.vendorId, device.productId)
+                        )
+                        // Request as soon as Android reports the new interface. The install
+                        // polling loop shares this request through UsbHostController.
+                        viewModelScope.launch(Dispatchers.IO) {
+                            runCatching {
+                                val granted = usbHost.requestPermission(device, timeoutMs = 60_000L)
+                                appendLog(
+                                    if (granted) {
+                                        "USB permission granted for %04x:%04x".format(device.vendorId, device.productId)
+                                    } else {
+                                        "USB permission was not granted for %04x:%04x".format(device.vendorId, device.productId)
+                                    }
+                                )
+                            }.onFailure {
+                                appendLog("USB permission request failed: ${it.message ?: it.javaClass.simpleName}")
+                            }
+                            refreshUsbStatus()
+                        }
+                    } else {
+                        refreshUsbStatus()
+                    }
+                }
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    val device = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                    }
+                    if (device != null && isCodimaUsbDevice(device)) {
+                        appendLog("USB device detached: %04x:%04x".format(device.vendorId, device.productId))
+                    }
+                    refreshUsbStatus()
+                }
+            }
         }
     }
+
+    private fun isCodimaUsbDevice(device: UsbDevice): Boolean =
+        (device.vendorId == UsbIds.APPLE_VID && device.productId == UsbIds.DFU_PID) ||
+            (device.vendorId == UsbIds.OPENIBOOT_VID && device.productId == UsbIds.OPENIBOOT_PID)
 
     init {
         usbHost.register()
