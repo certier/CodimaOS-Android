@@ -98,8 +98,21 @@ class BundleLoaderTest {
         assertEquals("0.1.0", bundle.manifest.version)
         assertTrue(bundle.hasDisplayBootloader)
         assertArrayEquals("KERNEL_DATADTB_DATA".toByteArray(), bundle.resolveKernelBytes())
-        assertArrayEquals("OPENIBOOT_STD".toByteArray(), bundle.resolveBootloaderFile(false).readBytes())
         assertArrayEquals("OPENIBOOT_DISPLAY".toByteArray(), bundle.resolveBootloaderFile(true).readBytes())
+    }
+
+
+    @Test(expected = CodimaException::class)
+    fun rejectsUnverifiedStandardOpeniBootImageEvenWhenManifestChecksumsPass() {
+        val tarBytes = makeTarBytes(buildSampleFiles())
+        val dest = File(tempFolder.root, "out-untrusted-openiboot")
+        val bundle = BundleLoader.loadFromStream(
+            rawStream = ByteArrayInputStream(tarBytes),
+            archiveName = "CodimaOS-atv2-test.tar",
+            destDir = dest,
+            verifyChecksums = true,
+        )
+        bundle.resolveBootloaderFile(false)
     }
 
     @Test
