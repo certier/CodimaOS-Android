@@ -149,11 +149,16 @@ object BundleLoader {
 
         val manifest = parseManifest(manifestFile.readText())
         validateBundleIdentity(manifest)
-        validateRequiredBundleFiles(root, manifest)
+        val requiredFiles = validateRequiredBundleFiles(root, manifest)
 
         if (verifyChecksums) {
             if (manifest.files.isEmpty()) {
                 throw CodimaException("Bundle manifest has no SHA-256 file list")
+            }
+            for (required in requiredFiles) {
+                if (!manifest.files.containsKey(required)) {
+                    throw CodimaException("Bundle manifest does not provide a SHA-256 checksum for required file: $required")
+                }
             }
             for ((name, expectedSha) in manifest.files) {
                 val cleanName = sanitizeEntryPath(name)
@@ -197,7 +202,7 @@ object BundleLoader {
         }
     }
 
-    private fun validateRequiredBundleFiles(root: File, manifest: BundleManifest) {
+    private fun validateRequiredBundleFiles(root: File, manifest: BundleManifest): List<String> {
         fun exists(name: String): Boolean {
             val clean = sanitizeEntryPath(name)
             if (clean.isEmpty() || clean != name) return false
@@ -205,18 +210,34 @@ object BundleLoader {
             return file.isFile && file.length() > 0L
         }
 
+        val required = mutableListOf<String>()
         val hasCombinedKernel = exists("codima-zimage-dtb")
-        val hasKernel = exists(manifest.kernel) || exists("zImage")
-        val hasDtb = exists(manifest.dtb) || exists("s5l8930-apple-k66.dtb")
-        if (!hasCombinedKernel && (!hasKernel || !hasDtb)) {
-            throw CodimaException("Bundle is missing the kernel or Apple TV 2 DTB")
+        if (hasCombinedKernel) {
+            required += "codima-zimage-dtb"
+        } else {
+            val kernelName = if (exists(manifest.kernel)) manifest.kernel else "zImage"
+            val dtbName = if (exists(manifest.dtb)) manifest.dtb else "s5l8930-apple-k66.dtb"
+            if (!exists(kernelName) || !exists(dtbName)) {
+                throw CodimaException("Bundle is missing the kernel or Apple TV 2 DTB")
+            }
+            required += kernelName
+            required += dtbName
         }
-        if (!exists(manifest.bootloader) && !exists("openiboot_appletv2g_0.3.bin") && !exists("openiboot.bin")) {
-            throw CodimaException("Bundle has no usable openiBoot bootloader")
+
+        val bootloaderName = listOf(
+            manifest.bootloader,
+            "openiboot_appletv2g_0.3.bin",
+            "openiboot.bin",
+        ).firstOrNull(::exists) ?: throw CodimaException("Bundle has no usable openiBoot bootloader")
+        required += bootloaderName
+
+        if (manifest.initramfs == "separate") {
+            if (!exists("rootfs.cpio.gz")) {
+                throw CodimaException("Bundle declares a separate initramfs but rootfs.cpio.gz is missing")
+            }
+            required += "rootfs.cpio.gz"
         }
-        if (manifest.initramfs == "separate" && !exists("rootfs.cpio.gz")) {
-            throw CodimaException("Bundle declares a separate initramfs but rootfs.cpio.gz is missing")
-        }
+        return required.distinct()
     }
 
     private fun resolveBundleRoot(dir: File): File {
