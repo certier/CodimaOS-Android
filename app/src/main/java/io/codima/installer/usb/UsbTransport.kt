@@ -244,6 +244,23 @@ class UsbHostController(context: Context) {
         }
         val conn = usbManager.openDevice(device)
             ?: throw CodimaException("Failed to open USB device ${device.deviceName}")
+
+        // PyUSB's reference installer calls set_configuration() before issuing
+        // interface-recipient DFU requests and before using the openiBoot
+        // endpoints. Android does not reliably select a USB configuration when
+        // openDevice() is called, so mirror that setup explicitly.
+        if (device.configurationCount > 0) {
+            val configuration = device.getConfiguration(0)
+            if (!conn.setConfiguration(configuration)) {
+                conn.close()
+                throw CodimaException(
+                    "Could not select USB configuration ${configuration.id} for " +
+                        "${device.vendorId.toString(16).padStart(4, '0')}:" +
+                        device.productId.toString(16).padStart(4, '0') +
+                        ". Reconnect the Apple TV and retry."
+                )
+            }
+        }
         return UsbSession(device, conn)
     }
 
@@ -270,18 +287,22 @@ class UsbHostController(context: Context) {
                         continue
                     }
                 }
-                val conn = usbManager.openDevice(dev)
-                if (conn != null) {
-                    val session = UsbSession(dev, conn)
-                    if (serialMatch == null) {
-                        return session
-                    }
-                    val serial = session.readLiveSerial()
-                    if (serial.contains(serialMatch)) {
-                        return session
-                    }
-                    session.close()
+                val session = try {
+                    openDevice(dev)
+                } catch (e: CodimaException) {
+                    // A transient detach during DFU -> openiBoot re-enumeration
+                    // is normal. Keep polling until the requested VID:PID appears.
+                    if (usbManager.deviceList[dev.deviceName] == null) continue
+                    throw e
                 }
+                if (serialMatch == null) {
+                    return session
+                }
+                val serial = session.readLiveSerial()
+                if (serial.contains(serialMatch)) {
+                    return session
+                }
+                session.close()
             }
             if (System.currentTimeMillis() >= deadline) {
                 if (permissionDenied) {
