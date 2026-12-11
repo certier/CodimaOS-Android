@@ -18,7 +18,7 @@ object DfuTransport {
 
     suspend fun waitForOpeniBoot(
         usbHost: UsbHostController,
-        timeoutMs: Long = 25_000L,
+        timeoutMs: Long = 60_000L,
     ): UsbSession = usbHost.acquire(
         vid = UsbIds.OPENIBOOT_VID,
         pid = UsbIds.OPENIBOOT_PID,
