@@ -8,6 +8,7 @@ import org.json.JSONObject
 import org.tukaani.xz.XZInputStream
 import java.io.BufferedInputStream
 import java.io.File
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
@@ -214,7 +215,9 @@ object BundleLoader {
                         )
                 ) {
                     log("found nested archive inside ZIP: $clean")
-                    extractArchive(zip, clean, destDir, log)
+                    // The nested decompressor closes its input when extraction finishes.
+                    // Keep the parent ZipInputStream open so closeEntry()/nextEntry remain valid.
+                    extractArchive(NonClosingInputStream(zip), clean, destDir, log)
                     zip.closeEntry()
                     return
                 }
@@ -228,6 +231,10 @@ object BundleLoader {
                 zip.closeEntry()
             }
         }
+    }
+
+    private class NonClosingInputStream(input: InputStream) : FilterInputStream(input) {
+        override fun close() = Unit
     }
 
     private fun extractTar(input: InputStream, destDir: File) {
