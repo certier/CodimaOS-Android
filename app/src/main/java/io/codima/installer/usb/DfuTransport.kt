@@ -20,15 +20,39 @@ object DfuTransport {
     suspend fun waitForOpeniBoot(
         usbHost: UsbHostController,
         timeoutMs: Long = 60_000L,
-    ): UsbSession = usbHost.acquire(
-        vid = UsbIds.OPENIBOOT_VID,
-        pid = UsbIds.OPENIBOOT_PID,
-        timeoutMs = timeoutMs,
-        pollIntervalMs = 50L,
-        permissionTimeoutMs = timeoutMs,
-        notFoundMessage = "openiBoot did not enumerate (0525:1280). " +
-            "The Apple A4 SHAtter boot request may have failed.",
-    )
+    ): UsbSession {
+        return try {
+            usbHost.acquire(
+                vid = UsbIds.OPENIBOOT_VID,
+                pid = UsbIds.OPENIBOOT_PID,
+                timeoutMs = timeoutMs,
+                pollIntervalMs = 50L,
+                permissionTimeoutMs = timeoutMs,
+                notFoundMessage = "openiBoot did not enumerate (0525:1280). " +
+                    "The Apple A4 SHAtter boot request may have failed.",
+            )
+        } catch (e: CodimaException) {
+            val dfu = usbHost.findDevice(UsbIds.APPLE_VID, UsbIds.DFU_PID)
+            val dfuState = if (dfu == null) {
+                "Apple DFU device is no longer present."
+            } else if (!usbHost.hasPermission(dfu)) {
+                "Apple DFU device (05ac:1227) is still present, but Android permission is unavailable."
+            } else {
+                val serial = runCatching {
+                    usbHost.openDevice(dfu).use { it.readLiveSerial() }
+                }.getOrDefault("serial unavailable")
+                "Apple DFU device (05ac:1227) is still present after the boot request; serial: $serial"
+            }
+            val otherDevices = usbHost.allUsbDevices()
+                .filterNot { it.vendorId == UsbIds.APPLE_VID && it.productId == UsbIds.DFU_PID }
+                .joinToString { "%04x:%04x".format(it.vendorId, it.productId) }
+                .ifBlank { "none" }
+            throw CodimaException(
+                "${e.message}\nUSB handoff diagnostics: $dfuState Other attached devices: $otherDevices",
+                e,
+            )
+        }
+    }
 
     fun resetCounters(session: UsbSession) {
         session.controlOut(0x21, 4, 0, 0, null, 1000)
