@@ -1,0 +1,330 @@
+package io.codima.installer.bundle
+
+import io.codima.installer.usb.CodimaException
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
+import org.json.JSONObject
+import org.tukaani.xz.XZInputStream
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.zip.ZipInputStream
+
+data class BundleManifest(
+    val name: String,
+    val version: String,
+    val device: String,
+    val board: String,
+    val soc: String,
+    val kernel: String,
+    val dtb: String,
+    val bootloader: String,
+    val bootloaderDisplay: String,
+    val initramfs: String,
+    val commit: String,
+    val builtAt: String,
+    val files: Map<String, String>,
+)
+
+class CodimaBundle(
+    val root: File,
+    val manifest: BundleManifest,
+    val archiveName: String,
+) {
+    private fun pick(vararg names: String): File? {
+        for (name in names) {
+            if (name.isBlank()) continue
+            val candidate = File(root, name)
+            if (candidate.isFile && candidate.length() > 0L) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    val hasDisplayBootloader: Boolean
+        get() = pick(
+            manifest.bootloaderDisplay,
+            "openiboot_appletv2g_0.3_display.bin",
+        ) != null
+
+    val isSeparateInitramfs: Boolean
+        get() = manifest.initramfs == "separate"
+
+    fun resolveKernelBytes(): ByteArray {
+        pick("codima-zimage-dtb")?.let { return it.readBytes() }
+        val zimage = pick(manifest.kernel.ifBlank { "zImage" }, "zImage")
+            ?: throw CodimaException("Bundle has no kernel (zImage / codima-zimage-dtb)")
+        val dtb = pick(manifest.dtb, "s5l8930-apple-k66.dtb")
+            ?: return zimage.readBytes()
+        return zimage.readBytes() + dtb.readBytes()
+    }
+
+    fun resolveBootloaderFile(useDisplayBootloader: Boolean): File {
+        if (useDisplayBootloader) {
+            return pick(
+                manifest.bootloaderDisplay,
+                "openiboot_appletv2g_0.3_display.bin",
+            ) ?: throw CodimaException(
+                "This bundle does not include the experimental RGBOUT display bootloader."
+            )
+        }
+        return pick(
+            manifest.bootloader,
+            "openiboot_appletv2g_0.3.bin",
+            "openiboot.bin",
+        ) ?: throw CodimaException("Bundle has no openiBoot bootloader binary.")
+    }
+
+    fun resolveInitrdBytes(): ByteArray {
+        val initrd = pick("rootfs.cpio.gz")
+            ?: throw CodimaException("Bundle has no rootfs.cpio.gz initramfs.")
+        return initrd.readBytes()
+    }
+}
+
+object BundleLoader {
+    private val XZ_MAGIC = byteArrayOf(0xFD.toByte(), 0x37, 0x7A, 0x58, 0x5A, 0x00)
+    private val GZ_MAGIC = byteArrayOf(0x1F, 0x8B.toByte())
+    private val BZ2_MAGIC = byteArrayOf(0x42, 0x5A, 0x68)
+    private val ZIP_MAGIC = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
+
+    fun loadFromStream(
+        rawStream: InputStream,
+        archiveName: String,
+        destDir: File,
+        verifyChecksums: Boolean = true,
+        log: (String) -> Unit = {},
+    ): CodimaBundle {
+        if (destDir.exists()) {
+            destDir.deleteRecursively()
+        }
+        if (!destDir.mkdirs() && !destDir.isDirectory) {
+            throw CodimaException("Could not create extraction directory: ${destDir.absolutePath}")
+        }
+
+        extractArchive(rawStream, archiveName, destDir, log)
+        return loadFromDirectory(destDir, archiveName, verifyChecksums, log)
+    }
+
+    fun loadFromDirectory(
+        extractedDir: File,
+        archiveName: String,
+        verifyChecksums: Boolean = true,
+        log: (String) -> Unit = {},
+    ): CodimaBundle {
+        val root = resolveBundleRoot(extractedDir)
+        val manifestFile = File(root, "manifest.json")
+        if (!manifestFile.isFile) {
+            throw CodimaException(
+                "$archiveName is not a CodimaOS bundle (manifest.json not found)"
+            )
+        }
+
+        val manifest = parseManifest(manifestFile.readText())
+        if (verifyChecksums) {
+            for ((name, expectedSha) in manifest.files) {
+                val target = File(root, name)
+                if (!target.isFile) {
+                    throw CodimaException("Bundle is missing file listed in manifest: $name")
+                }
+                val actualSha = sha256Hex(target)
+                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                    throw CodimaException(
+                        "Checksum mismatch for $name: $actualSha != $expectedSha"
+                    )
+                }
+            }
+            log("verified bundle ${manifest.name} ${manifest.version} (${manifest.files.size} files)")
+        } else {
+            log("loaded bundle ${manifest.name} ${manifest.version} (checksum verification skipped)")
+        }
+
+        return CodimaBundle(root, manifest, archiveName)
+    }
+
+    private fun resolveBundleRoot(dir: File): File {
+        if (File(dir, "manifest.json").isFile) return dir
+        val subDirs = dir.listFiles()
+            ?.filter { it.isDirectory && it.name != "__MACOSX" }
+            ?: emptyList()
+        return subDirs.firstOrNull { File(it, "manifest.json").isFile } ?: dir
+    }
+
+    private fun extractArchive(
+        rawStream: InputStream,
+        nameHint: String,
+        destDir: File,
+        log: (String) -> Unit,
+    ) {
+        val buffered = BufferedInputStream(rawStream, 64 * 1024)
+        buffered.mark(16)
+        val magic = ByteArray(6)
+        val read = buffered.read(magic)
+        buffered.reset()
+
+        val lower = nameHint.lowercase()
+        when {
+            startsWith(magic, read, ZIP_MAGIC) || lower.endsWith(".zip") -> {
+                log("unpacking ZIP container: $nameHint")
+                extractZipOrNested(buffered, destDir, log)
+            }
+            startsWith(magic, read, XZ_MAGIC) || lower.endsWith(".tar.xz") || lower.endsWith(".txz") -> {
+                log("unpacking .tar.xz bundle: $nameHint")
+                XZInputStream(buffered).use { xz -> extractTar(xz, destDir) }
+            }
+            startsWith(magic, read, GZ_MAGIC) || lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> {
+                log("unpacking .tar.gz bundle: $nameHint")
+                GzipCompressorInputStream(buffered).use { gz -> extractTar(gz, destDir) }
+            }
+            startsWith(magic, read, BZ2_MAGIC) || lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") -> {
+                log("unpacking .tar.bz2 bundle: $nameHint")
+                BZip2CompressorInputStream(buffered).use { bz -> extractTar(bz, destDir) }
+            }
+            else -> {
+                log("unpacking .tar bundle: $nameHint")
+                extractTar(buffered, destDir)
+            }
+        }
+    }
+
+    private fun extractZipOrNested(
+        input: InputStream,
+        destDir: File,
+        log: (String) -> Unit,
+    ) {
+        ZipInputStream(input).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val clean = sanitizeEntryPath(entry.name)
+                if (clean.isEmpty()) {
+                    zip.closeEntry()
+                    continue
+                }
+                val lower = clean.lowercase()
+                if (!entry.isDirectory && (
+                        lower.endsWith(".tar.xz") ||
+                            lower.endsWith(".txz") ||
+                            lower.endsWith(".tar.gz") ||
+                            lower.endsWith(".tgz") ||
+                            lower.endsWith(".tar.bz2") ||
+                            lower.endsWith(".tar")
+                        )
+                ) {
+                    log("found nested archive inside ZIP: $clean")
+                    extractArchive(zip, clean, destDir, log)
+                    zip.closeEntry()
+                    return
+                }
+                val outFile = safeChild(destDir, clean)
+                if (entry.isDirectory) {
+                    outFile.mkdirs()
+                } else {
+                    outFile.parentFile?.mkdirs()
+                    outFile.outputStream().use { out -> zip.copyTo(out) }
+                }
+                zip.closeEntry()
+            }
+        }
+    }
+
+    private fun extractTar(input: InputStream, destDir: File) {
+        TarArchiveInputStream(input).use { tar ->
+            while (true) {
+                val entry = tar.nextEntry ?: break
+                if (entry.isSymbolicLink || entry.isLink) {
+                    throw CodimaException("Links are not allowed in bundle: ${entry.name}")
+                }
+                val clean = sanitizeEntryPath(entry.name)
+                if (clean.isEmpty()) continue
+                val outFile = safeChild(destDir, clean)
+                if (entry.isDirectory) {
+                    outFile.mkdirs()
+                } else {
+                    outFile.parentFile?.mkdirs()
+                    outFile.outputStream().use { out -> tar.copyTo(out) }
+                }
+            }
+        }
+    }
+
+    internal fun sanitizeEntryPath(rawName: String): String {
+        if (rawName.startsWith("/")) {
+            throw CodimaException("Unsafe absolute path in bundle: $rawName")
+        }
+        var trimmed = rawName.replace('\\', '/')
+        while (trimmed.startsWith("./")) {
+            trimmed = trimmed.removePrefix("./")
+        }
+        trimmed = trimmed.trimEnd('/')
+        if (trimmed.isEmpty() || trimmed == ".") return ""
+        val parts = trimmed.split('/')
+        for (part in parts) {
+            if (part == "..") {
+                throw CodimaException("Unsafe parent traversal in bundle: $rawName")
+            }
+        }
+        return parts.filter { it.isNotEmpty() && it != "." }.joinToString("/")
+    }
+
+    private fun safeChild(baseDir: File, relative: String): File {
+        val canonicalBase = baseDir.canonicalFile
+        val target = File(canonicalBase, relative).canonicalFile
+        val basePath = canonicalBase.path
+        if (target.path != basePath && !target.path.startsWith("$basePath${File.separator}")) {
+            throw CodimaException("Path escapes bundle directory: $relative")
+        }
+        return target
+    }
+
+    private fun startsWith(buf: ByteArray, len: Int, prefix: ByteArray): Boolean {
+        if (len < prefix.size) return false
+        for (i in prefix.indices) {
+            if (buf[i] != prefix[i]) return false
+        }
+        return true
+    }
+
+    internal fun parseManifest(jsonText: String): BundleManifest {
+        val obj = JSONObject(jsonText)
+        val filesObj = obj.optJSONObject("files")
+        val files = linkedMapOf<String, String>()
+        if (filesObj != null) {
+            val keys = filesObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                files[k] = filesObj.getString(k)
+            }
+        }
+        return BundleManifest(
+            name = obj.optString("name", "CodimaOS"),
+            version = obj.optString("version", "unknown"),
+            device = obj.optString("device", "AppleTV2,1"),
+            board = obj.optString("board", "k66ap"),
+            soc = obj.optString("soc", "S5L8930"),
+            kernel = obj.optString("kernel", "zImage"),
+            dtb = obj.optString("dtb", "s5l8930-apple-k66.dtb"),
+            bootloader = obj.optString("bootloader", "openiboot_appletv2g_0.3.bin"),
+            bootloaderDisplay = obj.optString("bootloader_display", "openiboot_appletv2g_0.3_display.bin"),
+            initramfs = obj.optString("initramfs", "embedded"),
+            commit = obj.optString("commit", ""),
+            builtAt = obj.optString("built_at", ""),
+            files = files,
+        )
+    }
+
+    fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(1024 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+}

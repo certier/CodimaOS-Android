@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Apple TV 2 (S5L8930) SecureROM DFU mode: 0x05ac:0x1227 -->
+    <usb-device vendor-id="1452" product-id="4647" />
+    <!-- openiBoot USB console: 0x0525:0x1280 -->
+    <usb-device vendor-id="1317" product-id="4736" />
+</resources>
