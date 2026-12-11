@@ -34,6 +34,11 @@ class CodimaBundle(
     val manifest: BundleManifest,
     val archiveName: String,
 ) {
+    companion object {
+        private const val OFFICIAL_OPENIBOOT_SIZE = 276_744L
+        private const val OFFICIAL_OPENIBOOT_SHA256 =
+            "3e6ddad1ab7b994eca74348c5e1194ab8b25806c22272b32fa16912ee1df1745"
+    }
     private fun pick(vararg names: String): File? {
         for (name in names) {
             if (name.isBlank()) continue
@@ -75,11 +80,26 @@ class CodimaBundle(
                 "This bundle does not include the experimental RGBOUT display bootloader."
             )
         }
-        return pick(
+        val loader = pick(
             manifest.bootloader,
             "openiboot_appletv2g_0.3.bin",
             "openiboot.bin",
         ) ?: throw CodimaException("Bundle has no openiBoot bootloader binary.")
+
+        // Pin the standard AppleTV2,1 image to the upstream aTV2G release.
+        // This remains mandatory even when manifest checksum verification is
+        // skipped: a bad loader can leave the device in DFU after upload.
+        val actualSha = BundleLoader.sha256Hex(loader)
+        if (loader.length() != OFFICIAL_OPENIBOOT_SIZE ||
+            !actualSha.equals(OFFICIAL_OPENIBOOT_SHA256, ignoreCase = true)
+        ) {
+            throw CodimaException(
+                "The Apple TV 2 openiBoot image is not the verified upstream aTV2G 0.3 binary. " +
+                    "Expected ${OFFICIAL_OPENIBOOT_SIZE} bytes / SHA-256 $OFFICIAL_OPENIBOOT_SHA256, " +
+                    "got ${loader.length()} bytes / $actualSha. Re-download the original CodimaOS bundle."
+            )
+        }
+        return loader
     }
 
     fun resolveInitrdBytes(): ByteArray {
