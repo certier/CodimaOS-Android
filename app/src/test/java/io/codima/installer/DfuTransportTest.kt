@@ -47,10 +47,12 @@ class DfuTransportTest {
             data?.size ?: 0
         })
 
-        assertEquals(137, lengths.size) // 136 data blocks + final zero-length DNLOAD
+        assertEquals(139, lengths.size) // 136 data blocks + final DNLOAD + SHAtter boot + CLRSTATUS
         assertTrue(lengths.take(135).all { it == 2048 })
         assertEquals(264, lengths[135])
         assertEquals(0, lengths[136])
+        assertEquals(0, lengths[137])
+        assertEquals(0, lengths[138])
     }
 
     @Test(expected = CodimaException::class)
