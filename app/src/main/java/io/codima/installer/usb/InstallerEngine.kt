@@ -18,7 +18,7 @@ data class InstallOptions(
     val skipExploit: Boolean = false,
     val noBoot: Boolean = false,
     val dfuWaitTimeoutMs: Long = 60_000L,
-    val bootTimeoutMs: Long = 25_000L,
+    val bootTimeoutMs: Long = 60_000L,
 )
 
 data class DeviceInspection(
