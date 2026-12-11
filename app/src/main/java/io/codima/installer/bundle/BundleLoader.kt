@@ -125,10 +125,23 @@ object BundleLoader {
         }
 
         val manifest = parseManifest(manifestFile.readText())
+        validateBundleIdentity(manifest)
+        validateRequiredBundleFiles(root, manifest)
+
         if (verifyChecksums) {
+            if (manifest.files.isEmpty()) {
+                throw CodimaException("Bundle manifest has no SHA-256 file list")
+            }
             for ((name, expectedSha) in manifest.files) {
-                val target = File(root, name)
-                if (!target.isFile) {
+                val cleanName = sanitizeEntryPath(name)
+                if (cleanName.isEmpty() || cleanName != name) {
+                    throw CodimaException("Unsafe or non-canonical path in manifest: $name")
+                }
+                if (!expectedSha.matches(Regex("[0-9a-fA-F]{64}"))) {
+                    throw CodimaException("Invalid SHA-256 value in manifest for $name")
+                }
+                val target = safeChild(root, cleanName)
+                if (!target.isFile || target.length() <= 0L) {
                     throw CodimaException("Bundle is missing file listed in manifest: $name")
                 }
                 val actualSha = sha256Hex(target)
@@ -144,6 +157,43 @@ object BundleLoader {
         }
 
         return CodimaBundle(root, manifest, archiveName)
+    }
+
+    private fun validateBundleIdentity(manifest: BundleManifest) {
+        if (manifest.device != "AppleTV2,1" || manifest.board != "k66ap" || manifest.soc != "S5L8930") {
+            throw CodimaException(
+                "Unsupported bundle target: ${manifest.device} / ${manifest.board} / ${manifest.soc}. " +
+                    "This installer only supports AppleTV2,1 (k66ap / S5L8930)."
+            )
+        }
+        if (manifest.name.isBlank() || manifest.version.isBlank()) {
+            throw CodimaException("Bundle manifest is missing its name or version")
+        }
+        if (manifest.initramfs != "embedded" && manifest.initramfs != "separate") {
+            throw CodimaException("Unsupported initramfs mode in bundle manifest: ${manifest.initramfs}")
+        }
+    }
+
+    private fun validateRequiredBundleFiles(root: File, manifest: BundleManifest) {
+        fun exists(name: String): Boolean {
+            val clean = sanitizeEntryPath(name)
+            if (clean.isEmpty() || clean != name) return false
+            val file = safeChild(root, clean)
+            return file.isFile && file.length() > 0L
+        }
+
+        val hasCombinedKernel = exists("codima-zimage-dtb")
+        val hasKernel = exists(manifest.kernel) || exists("zImage")
+        val hasDtb = exists(manifest.dtb) || exists("s5l8930-apple-k66.dtb")
+        if (!hasCombinedKernel && (!hasKernel || !hasDtb)) {
+            throw CodimaException("Bundle is missing the kernel or Apple TV 2 DTB")
+        }
+        if (!exists(manifest.bootloader) && !exists("openiboot_appletv2g_0.3.bin") && !exists("openiboot.bin")) {
+            throw CodimaException("Bundle has no usable openiBoot bootloader")
+        }
+        if (manifest.initramfs == "separate" && !exists("rootfs.cpio.gz")) {
+            throw CodimaException("Bundle declares a separate initramfs but rootfs.cpio.gz is missing")
+        }
     }
 
     private fun resolveBundleRoot(dir: File): File {
@@ -308,9 +358,9 @@ object BundleLoader {
         return BundleManifest(
             name = obj.optString("name", "CodimaOS"),
             version = obj.optString("version", "unknown"),
-            device = obj.optString("device", "AppleTV2,1"),
-            board = obj.optString("board", "k66ap"),
-            soc = obj.optString("soc", "S5L8930"),
+            device = obj.optString("device", ""),
+            board = obj.optString("board", ""),
+            soc = obj.optString("soc", ""),
             kernel = obj.optString("kernel", "zImage"),
             dtb = obj.optString("dtb", "s5l8930-apple-k66.dtb"),
             bootloader = obj.optString("bootloader", "openiboot_appletv2g_0.3.bin"),
