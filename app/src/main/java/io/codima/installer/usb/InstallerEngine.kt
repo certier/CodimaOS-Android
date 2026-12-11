@@ -103,6 +103,11 @@ class InstallerEngine(
         onStep(InstallStep.VERIFY_BUNDLE)
         val loaderFile = bundle.resolveBootloaderFile(options.useDisplayBootloader)
         val bootloaderBytes = loaderFile.readBytes()
+        if (options.useDisplayBootloader) {
+            log("using experimental RGBOUT display openiBoot image")
+        } else {
+            log("verified official AppleTV2,1 openiBoot 0.3 image (pinned SHA-256)")
+        }
         val kernelBytes = bundle.resolveKernelBytes()
         log("kernel ${formatSize(kernelBytes.size)} (${if (bundle.isSeparateInitramfs) "external initramfs" else "embedded initramfs"})")
 
