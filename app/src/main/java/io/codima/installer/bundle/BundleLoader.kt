@@ -99,15 +99,38 @@ object BundleLoader {
         verifyChecksums: Boolean = true,
         log: (String) -> Unit = {},
     ): CodimaBundle {
-        if (destDir.exists()) {
-            destDir.deleteRecursively()
-        }
-        if (!destDir.mkdirs() && !destDir.isDirectory) {
-            throw CodimaException("Could not create extraction directory: ${destDir.absolutePath}")
+        val parent = destDir.absoluteFile.parentFile
+            ?: throw CodimaException("Invalid bundle cache directory: ${destDir.absolutePath}")
+        if (!parent.exists() && !parent.mkdirs()) {
+            throw CodimaException("Could not create bundle cache parent: ${parent.absolutePath}")
         }
 
-        extractArchive(rawStream, archiveName, destDir, log)
-        return loadFromDirectory(destDir, archiveName, verifyChecksums, log)
+        // Extract and validate into a staging directory. A bad or interrupted
+        // selection must not destroy the previously loaded, working bundle.
+        val stagingMarker = File.createTempFile("codima-bundle-stage-", ".tmp", parent)
+        if (!stagingMarker.delete() || !stagingMarker.mkdirs()) {
+            throw CodimaException("Could not create temporary bundle extraction directory")
+        }
+        val backup = File(parent, "${destDir.name}.previous-${System.nanoTime()}")
+        try {
+            extractArchive(rawStream, archiveName, stagingMarker, log)
+            loadFromDirectory(stagingMarker, archiveName, verifyChecksums, log)
+
+            val hadPrevious = destDir.exists()
+            if (hadPrevious && !destDir.renameTo(backup)) {
+                throw CodimaException("Could not safely replace the previous bundle cache")
+            }
+            if (!stagingMarker.renameTo(destDir)) {
+                if (hadPrevious) backup.renameTo(destDir)
+                throw CodimaException("Could not move the validated bundle into the cache")
+            }
+            if (hadPrevious) backup.deleteRecursively()
+            return loadFromDirectory(destDir, archiveName, verifyChecksums, log)
+        } catch (t: Throwable) {
+            stagingMarker.deleteRecursively()
+            if (backup.exists() && !destDir.exists()) backup.renameTo(destDir)
+            throw t
+        }
     }
 
     fun loadFromDirectory(
