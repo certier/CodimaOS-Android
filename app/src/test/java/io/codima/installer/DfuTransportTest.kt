@@ -17,10 +17,10 @@ class DfuTransportTest {
         val calls = mutableListOf<Transfer>()
         val image = ByteArray(5) { it.toByte() }
 
-        DfuTransport.uploadOpeniBootProtocol(image) { type, request, value, index, data, _ ->
+        DfuTransport.uploadOpeniBootProtocol(image, controlOut = { type, request, value, index, data, _ ->
             calls += Transfer(type, request, value, index, data?.size ?: 0)
             data?.size ?: 0
-        }
+        })
 
         assertEquals(
             listOf(
@@ -38,14 +38,14 @@ class DfuTransportTest {
         val lengths = mutableListOf<Int>()
         val image = ByteArray(276_744)
 
-        DfuTransport.uploadOpeniBootProtocol(image) { type, request, value, index, data, _ ->
+        DfuTransport.uploadOpeniBootProtocol(image, controlOut = { type, request, value, index, data, _ ->
             assertEquals(0x21, type)
             assertEquals(1, request)
             assertEquals(0, value)
             assertEquals(0, index)
             lengths += data?.size ?: 0
             data?.size ?: 0
-        }
+        })
 
         assertEquals(137, lengths.size) // 136 data blocks + final zero-length DNLOAD
         assertTrue(lengths.take(135).all { it == 2048 })
@@ -55,8 +55,8 @@ class DfuTransportTest {
 
     @Test(expected = CodimaException::class)
     fun openiBootRejectsShortDataTransfer() {
-        DfuTransport.uploadOpeniBootProtocol(ByteArray(8)) { _, _, _, _, data, _ ->
+        DfuTransport.uploadOpeniBootProtocol(ByteArray(8), controlOut = { _, _, _, _, data, _ ->
             if (data == null) 0 else data.size - 1
-        }
+        })
     }
 }
