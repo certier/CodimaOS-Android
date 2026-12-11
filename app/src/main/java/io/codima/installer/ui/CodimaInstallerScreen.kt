@@ -408,7 +408,7 @@ fun CodimaInstallerScreen(
                     if (state.installSucceeded) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "CodimaOS booted! Keep the USB cable connected (tethered boot).",
+                            "Boot command sent. Keep USB connected (tethered boot) and check the Apple TV HDMI output.",
                             color = AccentGreen,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 13.sp,
