@@ -6,44 +6,85 @@ object DfuTransport {
     suspend fun acquireDfu(
         usbHost: UsbHostController,
         timeoutMs: Long = 60_000L,
-    ): UsbSession {
-        return usbHost.acquire(
-            vid = UsbIds.APPLE_VID,
-            pid = UsbIds.DFU_PID,
-            timeoutMs = timeoutMs,
-            pollIntervalMs = 250L,
-            notFoundMessage = "No Apple TV in DFU mode (05ac:1227) found.\n" +
-                "Put the Apple TV in DFU mode: unplug power, hold Menu + Play/Pause on the remote, " +
-                "reconnect power, and keep holding for ~7 seconds until the LED flashes rapidly.",
-        )
-    }
+    ): UsbSession = usbHost.acquire(
+        vid = UsbIds.APPLE_VID,
+        pid = UsbIds.DFU_PID,
+        timeoutMs = timeoutMs,
+        pollIntervalMs = 250L,
+        notFoundMessage = "No Apple TV in DFU mode (05ac:1227) found.\n" +
+            "Put the Apple TV in DFU mode: unplug power, hold Menu + Play/Pause on the remote, " +
+            "reconnect power, and keep holding for ~7 seconds until the LED flashes rapidly.",
+    )
 
     suspend fun waitForOpeniBoot(
         usbHost: UsbHostController,
-        timeoutMs: Long = 60_000L,
-    ): UsbSession {
-        return usbHost.acquire(
-            vid = UsbIds.OPENIBOOT_VID,
-            pid = UsbIds.OPENIBOOT_PID,
-            timeoutMs = timeoutMs,
-            pollIntervalMs = 50L,
-            permissionTimeoutMs = timeoutMs,
-            notFoundMessage = "openiBoot did not enumerate (0525:1280). " +
-                "The custom SHAtter boot request may have failed, or the Apple TV is not an AppleTV2,1.",
-        )
-    }
+        timeoutMs: Long = 25_000L,
+    ): UsbSession = usbHost.acquire(
+        vid = UsbIds.OPENIBOOT_VID,
+        pid = UsbIds.OPENIBOOT_PID,
+        timeoutMs = timeoutMs,
+        pollIntervalMs = 50L,
+        permissionTimeoutMs = timeoutMs,
+        notFoundMessage = "openiBoot did not enumerate (0525:1280). " +
+            "The Apple A4 SHAtter boot request may have failed.",
+    )
 
     fun resetCounters(session: UsbSession) {
         session.controlOut(0x21, 4, 0, 0, null, 1000)
     }
 
+    /** Raw DFU upload used by SHAtter; block number is intentionally zero. */
+    fun sendData(
+        session: UsbSession,
+        data: ByteArray,
+        onProgress: ((sent: Int, total: Int) -> Unit)? = null,
+    ) {
+        var offset = 0
+        while (offset < data.size) {
+            val amount = minOf(data.size - offset, MAX_PACKET)
+            val chunk = data.copyOfRange(offset, offset + amount)
+            val sent = session.controlOut(0x21, 1, 0, 0, chunk, 5000)
+            if (sent != amount) {
+                throw CodimaException("short DFU write at offset $offset: $sent != $amount")
+            }
+            offset += amount
+            onProgress?.invoke(offset, data.size)
+        }
+    }
+
+    /** Raw DFU upload used by SHAtter; block number is intentionally zero. */
+    fun getData(session: UsbSession, amount: Int): ByteArray {
+        require(amount >= 0) { "DFU read length cannot be negative" }
+        val output = ByteArray(amount)
+        var offset = 0
+        while (offset < amount) {
+            val part = minOf(amount - offset, MAX_PACKET)
+            val chunk = session.controlIn(0xA1, 2, 0, 0, part, 5000)
+            if (chunk.size != part) {
+                throw CodimaException("short DFU read at offset $offset: ${chunk.size} != $part")
+            }
+            System.arraycopy(chunk, 0, output, offset, part)
+            offset += part
+        }
+        return output
+    }
+
+    fun requestImageValidation(session: UsbSession, log: (String) -> Unit = {}) {
+        session.controlOut(0x21, 1, 0, 0, null, 1000)
+        repeat(3) {
+            val status = session.controlIn(0xA1, 3, 0, 0, 6, 1000)
+            if (status.size != 6) {
+                throw CodimaException("Short DFU GETSTATUS response during image validation")
+            }
+        }
+        session.resetPort(log)
+    }
+
     /**
-     * Upload an image using the Apple A4/SHAtter openiBoot boot sequence.
-     *
-     * This is deliberately NOT the generic libirecovery DFU image-download
-     * flow. The matching CodimaOS Python installer and primepwn boot_iboot()
-     * send every data chunk with wValue=0, then issue a zero-length DNLOAD,
-     * the SHAtter custom boot request (0x21/8), and finally CLRSTATUS.
+     * Apple A4 SHAtter openiBoot boot sequence, matching CodimaOS' Python
+     * upload_bootloader() and primepwn's boot_iboot(): data DNLOAD blocks
+     * (wValue=0), zero-length DNLOAD, custom request 0x21/8, then CLRSTATUS.
+     * Do not substitute generic modern DFU image-download framing here.
      */
     private fun sendOpeniBootImage(
         session: UsbSession,
@@ -51,41 +92,16 @@ object DfuTransport {
         onProgress: ((sent: Int, total: Int) -> Unit)? = null,
     ) {
         require(image.isNotEmpty()) { "openiBoot image is empty" }
+        sendData(session, image, onProgress)
 
-        var offset = 0
-        while (offset < image.size) {
-            val amount = minOf(image.size - offset, MAX_PACKET)
-            val chunk = image.copyOfRange(offset, offset + amount)
+        // Finish the image download with a zero-length DNLOAD.
+        session.controlOut(0x21, 1, 0, 0, null, 1000)
 
-            // SHAtter/primepwn protocol: wValue remains zero for every chunk.
-            val sent = session.controlOut(0x21, 1, 0, 0, chunk, 5000)
-            if (sent != amount) {
-                throw CodimaException(
-                    "openiBoot DFU data write failed at offset $offset: $sent != $amount"
-                )
-            }
+        // SHAtter-specific execution request.
+        session.controlOut(0x21, 8, 0, 0, null, 1000)
 
-            offset += amount
-            onProgress?.invoke(offset, image.size)
-        }
-
-        // End the download before asking the pwned SecureROM to execute it.
-        val finishDownload = session.controlOut(0x21, 1, 0, 0, null, 1000)
-        if (finishDownload < 0) {
-            throw CodimaException("openiBoot DFU download finalization failed: $finishDownload")
-        }
-
-        // This custom request is the actual SHAtter-pwned boot trigger.
-        val boot = session.controlOut(0x21, 8, 0, 0, null, 1000)
-        if (boot < 0) {
-            throw CodimaException("SHAtter custom openiBoot boot request failed: $boot")
-        }
-
-        // Match primepwn and the original CodimaOS installer cleanup.
-        val clear = session.controlOut(0x21, 4, 0, 0, null, 1000)
-        if (clear < 0) {
-            throw CodimaException("DFU CLRSTATUS after openiBoot boot request failed: $clear")
-        }
+        // DFU_ABORT cleanup, matching the original installer.
+        session.controlOut(0x21, 4, 0, 0, null, 1000)
     }
 
     fun uploadBootloader(
@@ -96,6 +112,6 @@ object DfuTransport {
     ) {
         log("uploading openiBoot (${imageBytes.size} bytes) using Apple A4 SHAtter boot sequence")
         sendOpeniBootImage(session, imageBytes, onProgress)
-        log("SHAtter openiBoot boot request sent; waiting for openiBoot USB re-enumeration (0525:1280)")
+        log("openiBoot upload requests sent; waiting for openiBoot USB re-enumeration (0525:1280)")
     }
 }
