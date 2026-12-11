@@ -14,6 +14,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 
 class CodimaException(message: String, cause: Throwable? = null) :
     RuntimeException(message, cause)
@@ -145,8 +146,10 @@ class UsbHostController(context: Context) {
         private const val ACTION_USB_PERMISSION = "io.codima.installer.USB_PERMISSION"
     }
 
-    private var pendingPermission: CompletableDeferred<Boolean>? = null
-    private var pendingDeviceId: Int = -1
+    // A device can be discovered by both the attach receiver and the install
+    // polling loop. Share one permission request per USB device to avoid
+    // racing PendingIntents and losing the user's grant.
+    private val pendingPermissions = ConcurrentHashMap<Int, CompletableDeferred<Boolean>>()
     private var receiverRegistered = false
 
     private val usbReceiver = object : BroadcastReceiver() {
@@ -159,8 +162,10 @@ class UsbHostController(context: Context) {
                 intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
             }
             val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-            if (dev == null || dev.deviceId == pendingDeviceId || pendingDeviceId == -1) {
-                pendingPermission?.complete(granted)
+            if (dev != null) {
+                pendingPermissions[dev.deviceId]?.complete(granted)
+            } else if (pendingPermissions.size == 1) {
+                pendingPermissions.values.firstOrNull()?.complete(granted)
             }
         }
     }
@@ -193,26 +198,38 @@ class UsbHostController(context: Context) {
 
     fun allUsbDevices(): List<UsbDevice> = usbManager.deviceList.values.toList()
 
-    suspend fun requestPermission(device: UsbDevice, timeoutMs: Long = 30_000L): Boolean {
+    suspend fun requestPermission(device: UsbDevice, timeoutMs: Long = 60_000L): Boolean {
         if (usbManager.hasPermission(device)) return true
         register()
-        val deferred = CompletableDeferred<Boolean>()
-        pendingDeviceId = device.deviceId
-        pendingPermission = deferred
 
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
+        val created = CompletableDeferred<Boolean>()
+        val existing = pendingPermissions.putIfAbsent(device.deviceId, created)
+        val deferred = existing ?: created
+
+        if (existing == null) {
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val intent = Intent(ACTION_USB_PERMISSION).setPackage(appContext.packageName)
+            val pi = PendingIntent.getBroadcast(appContext, device.deviceId, intent, flags)
+            try {
+                usbManager.requestPermission(device, pi)
+            } catch (t: Throwable) {
+                pendingPermissions.remove(device.deviceId, deferred)
+                throw CodimaException("Could not request USB permission: ${t.message}", t)
+            }
         }
-        val intent = Intent(ACTION_USB_PERMISSION).setPackage(appContext.packageName)
-        val pi = PendingIntent.getBroadcast(appContext, device.deviceId, intent, flags)
-        usbManager.requestPermission(device, pi)
 
-        val granted = withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
-        pendingPermission = null
-        pendingDeviceId = -1
-        return granted || usbManager.hasPermission(device)
+        return try {
+            val granted = withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
+            granted || usbManager.hasPermission(device)
+        } finally {
+            if (existing == null) {
+                pendingPermissions.remove(device.deviceId, deferred)
+            }
+        }
     }
 
     suspend fun openDevice(device: UsbDevice): UsbSession {
@@ -236,6 +253,7 @@ class UsbHostController(context: Context) {
         serialMatch: String? = null,
         timeoutMs: Long = 8_000L,
         pollIntervalMs: Long = 100L,
+        permissionTimeoutMs: Long = 60_000L,
         notFoundMessage: String,
     ): UsbSession {
         val deadline = System.currentTimeMillis() + timeoutMs
@@ -246,7 +264,7 @@ class UsbHostController(context: Context) {
             }
             for (dev in candidates) {
                 if (!usbManager.hasPermission(dev)) {
-                    val granted = requestPermission(dev)
+                    val granted = requestPermission(dev, timeoutMs = permissionTimeoutMs)
                     if (!granted) {
                         permissionDenied = true
                         continue
