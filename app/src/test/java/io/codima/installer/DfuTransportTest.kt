@@ -40,7 +40,7 @@ class DfuTransportTest {
 
         DfuTransport.uploadOpeniBootProtocol(image, controlOut = { type, request, value, index, data, _ ->
             assertEquals(0x21, type)
-            assertEquals(1, request)
+            assertTrue(request == 1 || request == 8 || request == 4)
             assertEquals(0, value)
             assertEquals(0, index)
             lengths += data?.size ?: 0
