@@ -86,22 +86,38 @@ object DfuTransport {
      * (wValue=0), zero-length DNLOAD, custom request 0x21/8, then CLRSTATUS.
      * Do not substitute generic modern DFU image-download framing here.
      */
+    internal fun uploadOpeniBootProtocol(
+        image: ByteArray,
+        controlOut: (requestType: Int, request: Int, value: Int, index: Int, data: ByteArray?, timeoutMs: Int) -> Int,
+        onProgress: ((sent: Int, total: Int) -> Unit)? = null,
+    ) {
+        require(image.isNotEmpty()) { "openiBoot image is empty" }
+        var offset = 0
+        while (offset < image.size) {
+            val amount = minOf(image.size - offset, MAX_PACKET)
+            val chunk = image.copyOfRange(offset, offset + amount)
+            val sent = controlOut(0x21, 1, 0, 0, chunk, 5000)
+            if (sent != amount) {
+                throw CodimaException("short openiBoot DFU write at offset $offset: $sent != $amount")
+            }
+            offset += amount
+            onProgress?.invoke(offset, image.size)
+        }
+
+        // Finish the image, invoke SHAtter's custom execution request, then abort.
+        controlOut(0x21, 1, 0, 0, null, 1000)
+        controlOut(0x21, 8, 0, 0, null, 1000)
+        controlOut(0x21, 4, 0, 0, null, 1000)
+    }
+
     private fun sendOpeniBootImage(
         session: UsbSession,
         image: ByteArray,
         onProgress: ((sent: Int, total: Int) -> Unit)? = null,
     ) {
-        require(image.isNotEmpty()) { "openiBoot image is empty" }
-        sendData(session, image, onProgress)
-
-        // Finish the image download with a zero-length DNLOAD.
-        session.controlOut(0x21, 1, 0, 0, null, 1000)
-
-        // SHAtter-specific execution request.
-        session.controlOut(0x21, 8, 0, 0, null, 1000)
-
-        // DFU_ABORT cleanup, matching the original installer.
-        session.controlOut(0x21, 4, 0, 0, null, 1000)
+        uploadOpeniBootProtocol(image, { requestType, request, value, index, data, timeout ->
+            session.controlOut(requestType, request, value, index, data, timeout)
+        }, onProgress)
     }
 
     fun uploadBootloader(
