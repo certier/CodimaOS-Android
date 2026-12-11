@@ -137,9 +137,13 @@ class InstallerEngine(
             onStep(InstallStep.UPLOAD_OPENIBOOT)
             DfuTransport.acquireDfu(usbHost, timeoutMs = options.dfuWaitTimeoutMs).use { session ->
                 val serial = session.readLiveSerial()
+                // Never send an openiBoot image to an arbitrary DFU device.
+                // Validate CPID + SecureROM version even when SHAtter was skipped
+                // or the device already carries a PWND marker.
+                ShatterExploit.checkDevice(serial)
                 if (!ShatterExploit.isPwned(serial)) {
                     throw CodimaException(
-                        "DFU device is not pwned (serial: $serial). Disable 'Skip SHAtter' so SHAtter can prepare it."
+                        "DFU device is not SHAtter-pwned (serial: $serial). Disable 'Skip SHAtter' so SHAtter can prepare it."
                     )
                 }
                 log("openiBoot: ${loaderFile.name}")
