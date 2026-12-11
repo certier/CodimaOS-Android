@@ -39,8 +39,14 @@ class OibcClient private constructor(
             var inEp: UsbEndpoint? = null
             for (i in 0 until intf.endpointCount) {
                 val ep = intf.getEndpoint(i)
-                if (ep.address == SEND_EP) outEp = ep
-                if (ep.address == RECV_EP) inEp = ep
+                if (ep.address == SEND_EP &&
+                    ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
+                    ep.direction == UsbConstants.USB_DIR_OUT
+                ) outEp = ep
+                if (ep.address == RECV_EP &&
+                    ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
+                    ep.direction == UsbConstants.USB_DIR_IN
+                ) inEp = ep
             }
             // Fallback by direction/type if descriptors differ slightly
             if (outEp == null || inEp == null) {
