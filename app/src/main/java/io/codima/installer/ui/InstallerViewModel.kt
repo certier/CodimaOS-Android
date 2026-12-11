@@ -23,6 +23,7 @@ import io.codima.installer.usb.InstallerEngine
 import io.codima.installer.usb.NativeUsb
 import io.codima.installer.usb.UsbHostController
 import io.codima.installer.usb.UsbIds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -191,7 +192,11 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun refreshUsbStatus() {
+        // Avoid opening a second UsbDeviceConnection while the installer owns
+        // the DFU or openiBoot interface during a live transfer.
+        if (_uiState.value.isInstalling) return
         viewModelScope.launch(Dispatchers.IO) {
+            if (_uiState.value.isInstalling) return@launch
             val info = engine.inspectConnectedAppleTv()
             _uiState.update { it.copy(deviceInspection = info) }
         }
@@ -302,6 +307,8 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     }
                     refreshUsbStatus()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (t: Throwable) {
                     val msg = t.message ?: t.javaClass.simpleName
                     appendLog("error: $msg")
@@ -375,6 +382,8 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     }
                     refreshUsbStatus()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (t: Throwable) {
                     val msg = t.message ?: t.javaClass.simpleName
                     appendLog("error: $msg")
