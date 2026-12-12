@@ -53,9 +53,11 @@ class InstallerEngine(
                 ShatterExploit.checkDevice(serial)
             }.isSuccess
             val pwned = supportedTarget && ShatterExploit.isPwned(serial)
+            val foreignPwned = supportedTarget && ShatterExploit.hasForeignPwnedMarker(serial)
             val stateLabel = when {
                 !supportedTarget -> "Unsupported DFU hardware (not AppleTV2,1)"
                 pwned -> "Pwned DFU (ready for openiBoot)"
+                foreignPwned -> "DFU pwned by another exploit (re-enter DFU)"
                 else -> "DFU Mode (unpwned)"
             }
             return DeviceInspection(
