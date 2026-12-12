@@ -205,6 +205,7 @@ class InstallerEngine(
 
             onStep(InstallStep.UPLOAD_OPENIBOOT)
             var validationFailure: Throwable? = null
+            var uploadCompleted = false
             try {
                 DfuTransport.acquireDfu(usbHost, timeoutMs = 15_000L).use { session ->
                     val serial = session.readLiveSerial()
@@ -228,6 +229,7 @@ class InstallerEngine(
                     DfuTransport.uploadBootloader(session, bootloaderBytes, log) { sent, total ->
                         onProgress(sent, total)
                     }
+                    uploadCompleted = true
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -241,6 +243,19 @@ class InstallerEngine(
                 ) {
                     throw t
                 }
+            }
+
+            // No boot request was sent, so there is nothing to wait for;
+            // retry the upload immediately instead of burning the timeout.
+            if (!uploadCompleted) {
+                if (attempt == attempts) {
+                    throw CodimaException(
+                        "openiBoot upload failed after $attempts attempts: " +
+                            (lastFailure?.message ?: "unknown USB error"),
+                        lastFailure,
+                    )
+                }
+                continue
             }
 
             onStep(InstallStep.WAIT_OPENIBOOT)

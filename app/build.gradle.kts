@@ -20,6 +20,18 @@ android {
         }
     }
 
+    signingConfigs {
+        // Stable key committed on purpose: CI runners otherwise generate a new
+        // debug key every run, and Android refuses to update an installed app
+        // signed by a different key.
+        create("rollingRelease") {
+            storeFile = file("codima-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -27,9 +39,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Sign with debug key by default so CI-built release APKs are directly installable
-            // when no custom release keystore is supplied.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("rollingRelease")
         }
     }
 
