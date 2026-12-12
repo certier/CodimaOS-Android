@@ -6,9 +6,11 @@ object DfuTransport {
     suspend fun acquireDfu(
         usbHost: UsbHostController,
         timeoutMs: Long = 60_000L,
+        serialMatch: String? = null,
     ): UsbSession = usbHost.acquire(
         vid = UsbIds.APPLE_VID,
         pid = UsbIds.DFU_PID,
+        serialMatch = serialMatch,
         timeoutMs = timeoutMs,
         pollIntervalMs = 250L,
         selectConfiguration = true,
