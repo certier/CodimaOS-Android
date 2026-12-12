@@ -30,6 +30,10 @@ Download the latest APK from
 [the rolling release](https://github.com/certier/CodimaOS-Android/releases/latest)
 (`CodimaOS-Installer-release.apk`).
 
+The rolling release is signed with a stable key committed to this repository,
+so newer APKs update an existing install in place. If you installed a build
+from before 2026-12 (different debug key), uninstall it once first.
+
 For prompt-free USB access, install [Shizuku](https://shizuku.rikka.app/) and
 start it via **Wireless debugging** (Android 11+), then open the installer and
 allow the Shizuku permission once. Without Shizuku, Android asks for USB
