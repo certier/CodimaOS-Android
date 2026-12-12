@@ -49,9 +49,17 @@ class InstallerEngine(
             val serial = runCatching {
                 usbHost.openDevice(dfuDev).use { it.readLiveSerial() }
             }.getOrNull() ?: ""
-            val pwned = ShatterExploit.isPwned(serial)
+            val supportedTarget = runCatching {
+                ShatterExploit.checkDevice(serial)
+            }.isSuccess
+            val pwned = supportedTarget && ShatterExploit.isPwned(serial)
+            val stateLabel = when {
+                !supportedTarget -> "Unsupported DFU hardware (not AppleTV2,1)"
+                pwned -> "Pwned DFU (ready for openiBoot)"
+                else -> "DFU Mode (unpwned)"
+            }
             return DeviceInspection(
-                stateLabel = if (pwned) "Pwned DFU (ready for openiBoot)" else "DFU Mode (unpwned)",
+                stateLabel = stateLabel,
                 vidPid = "05ac:1227",
                 serial = serial.ifBlank { null },
                 isPwned = pwned,
