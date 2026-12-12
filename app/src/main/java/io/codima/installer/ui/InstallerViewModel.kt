@@ -137,6 +137,9 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     if (device != null && isCodimaUsbDevice(device)) {
                         appendLog("USB device detached: %04x:%04x".format(device.vendorId, device.productId))
+                        // Allow the next attach/re-plug to trigger auto-install
+                        // again without requiring a manual "Install" tap.
+                        autoInstallAttempted = false
                     }
                     refreshUsbStatus()
                 }
@@ -164,9 +167,14 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun requestPermissionForDevice(device: UsbDevice) {
+        val viaShizuku = ShizukuController.state == ShizukuState.READY
         appendLog(
-            "USB device attached: %04x:%04x; requesting permission immediately"
-                .format(device.vendorId, device.productId)
+            "USB device attached: %04x:%04x; %s"
+                .format(
+                    device.vendorId,
+                    device.productId,
+                    if (viaShizuku) "granting access through Shizuku" else "requesting Android USB permission",
+                )
         )
         // Request as soon as Android reports the new interface. The install
         // polling loop shares this request through UsbHostController.
@@ -592,6 +600,9 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                             log = { msg -> appendLog(msg) },
                         )
                         done.addAll(InstallStep.entries)
+                        // Keep auto-install disarmed after success so later
+                        // device events do not start a duplicate install.
+                        autoInstallAttempted = true
                         _uiState.update {
                             it.copy(
                                 isInstalling = false,

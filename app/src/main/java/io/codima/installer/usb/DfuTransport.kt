@@ -55,7 +55,9 @@ object DfuTransport {
     }
 
     fun resetCounters(session: UsbSession) {
-        session.controlOut(0x21, 4, 0, 0, null, 1000)
+        // primepwn/ipwndfu treat this as best effort; a STALL here must not
+        // abort the exploit or the subsequent openiBoot upload.
+        runCatching { session.controlOut(0x21, 4, 0, 0, null, 1000) }
     }
 
     /** Raw DFU upload used by SHAtter; block number is intentionally zero. */
@@ -131,12 +133,21 @@ object DfuTransport {
         }
 
         // Finish the image, invoke SHAtter's custom execution request, then abort.
+        //
+        // The final requests are best effort. primepwn ignores a failed abort and
+        // does not treat a failed custom boot request as an upload failure: the
+        // A4 often STALLs or disconnects at this point because it has already
+        // started executing the uploaded image. Whether openiBoot really started
+        // is decided by the 0525:1280 re-enumeration, not by these return codes.
         onProtocolStep?.invoke("openiBoot image data transferred; finalizing DFU download")
-        controlOut(0x21, 1, 0, 0, null, 1000)
+        runCatching { controlOut(0x21, 1, 0, 0, null, 1000) }
+            .onFailure { onProtocolStep?.invoke("DFU finalize request failed (${it.message}); continuing") }
         onProtocolStep?.invoke("DFU download finalized; sending Apple A4 boot request (0x21/8)")
-        controlOut(0x21, 8, 0, 0, null, 1000)
+        runCatching { controlOut(0x21, 8, 0, 0, null, 1000) }
+            .onFailure { onProtocolStep?.invoke("Apple A4 boot request reported ${it.message}; polling for openiBoot") }
         onProtocolStep?.invoke("Apple A4 boot request sent; clearing DFU state (0x21/4)")
-        controlOut(0x21, 4, 0, 0, null, 1000)
+        runCatching { controlOut(0x21, 4, 0, 0, null, 1000) }
+            .onFailure { onProtocolStep?.invoke("DFU abort request failed (${it.message}); continuing") }
         onProtocolStep?.invoke("DFU state cleared; waiting for USB re-enumeration")
     }
 

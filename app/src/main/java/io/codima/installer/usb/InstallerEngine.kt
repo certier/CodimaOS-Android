@@ -122,48 +122,38 @@ class InstallerEngine(
             log("initramfs ${formatSize(initrdBytes.size)}")
         }
 
-        // Check if openiBoot is already running; if so, skip straight to kernel push!
-        val alreadyOpeniBoot = usbHost.findDevice(UsbIds.OPENIBOOT_VID, UsbIds.OPENIBOOT_PID) != null
-        if (!alreadyOpeniBoot) {
-            if (!options.skipExploit) {
-                onStep(InstallStep.PWN_DFU)
-                log("waiting up to ${options.dfuWaitTimeoutMs / 1000}s for Apple TV in DFU mode")
-                val shellcode = shellcodeProvider()
-                ShatterExploit.exploit(
-                    usbHost = usbHost,
-                    shellcode = shellcode,
-                    waitTimeoutMs = options.dfuWaitTimeoutMs,
-                    log = log,
-                )
-            } else {
-                log("skipping SHAtter exploit (--no-exploit)")
-            }
-
-            onStep(InstallStep.UPLOAD_OPENIBOOT)
-            DfuTransport.acquireDfu(usbHost, timeoutMs = options.dfuWaitTimeoutMs).use { session ->
-                val serial = session.readLiveSerial()
-                // Never send an openiBoot image to an arbitrary DFU device.
-                // Validate CPID + SecureROM version even when SHAtter was skipped
-                // or the device already carries a PWND marker.
-                ShatterExploit.checkDevice(serial)
-                if (!ShatterExploit.isPwned(serial)) {
-                    throw CodimaException(
-                        "DFU device is not SHAtter-pwned (serial: $serial). Disable 'Skip SHAtter' so SHAtter can prepare it."
-                    )
-                }
-                log("openiBoot: ${loaderFile.name}")
-                DfuTransport.uploadBootloader(session, bootloaderBytes, log) { sent, total ->
-                    onProgress(sent, total)
-                }
-            }
-
-            delay(1000L)
-        } else {
+        // Check if openiBoot is already running; if so, skip straight to kernel push.
+        val alreadyOpeniBoot =
+            usbHost.findDevice(UsbIds.OPENIBOOT_VID, UsbIds.OPENIBOOT_PID) != null
+        if (alreadyOpeniBoot) {
             log("openiBoot console (0525:1280) is already connected; skipping DFU/SHAtter")
+        } else if (options.skipExploit) {
+            log("skipping SHAtter exploit (--no-exploit)")
+        } else {
+            onStep(InstallStep.PWN_DFU)
+            log("waiting up to ${options.dfuWaitTimeoutMs / 1000}s for Apple TV in DFU mode")
+            ShatterExploit.exploit(
+                usbHost = usbHost,
+                shellcode = shellcodeProvider(),
+                waitTimeoutMs = options.dfuWaitTimeoutMs,
+                log = log,
+            )
         }
 
-        onStep(InstallStep.WAIT_OPENIBOOT)
-        val oibSession = DfuTransport.waitForOpeniBoot(usbHost, timeoutMs = options.bootTimeoutMs)
+        val oibSession = if (alreadyOpeniBoot) {
+            onStep(InstallStep.WAIT_OPENIBOOT)
+            DfuTransport.waitForOpeniBoot(usbHost, timeoutMs = options.bootTimeoutMs)
+        } else {
+            uploadOpeniBootWithRetries(
+                loaderName = loaderFile.name,
+                bootloaderBytes = bootloaderBytes,
+                options = options,
+                onStep = onStep,
+                onProgress = onProgress,
+                log = log,
+            )
+        }
+
         OibcClient.open(oibSession).use { console ->
             console.initialize(log)
             console.drain(quiet = true, firstTimeoutMs = 300, log = log)
@@ -191,6 +181,97 @@ class InstallerEngine(
             log("The Apple TV should switch to 720p HDMI output.")
             log("Keep USB attached: AppleTV2,1 boot is tethered.")
         }
+    }
+
+    private suspend fun uploadOpeniBootWithRetries(
+        loaderName: String,
+        bootloaderBytes: ByteArray,
+        options: InstallOptions,
+        onStep: (InstallStep) -> Unit,
+        onProgress: (sent: Int, total: Int) -> Unit,
+        log: (String) -> Unit,
+    ): UsbSession {
+        var lastFailure: Throwable? = null
+        val attempts = 2
+
+        for (attempt in 1..attempts) {
+            if (attempt > 1) {
+                if (usbHost.findDevice(UsbIds.OPENIBOOT_VID, UsbIds.OPENIBOOT_PID) != null) {
+                    break
+                }
+                log("openiBoot did not enumerate; retrying the upload (attempt $attempt/$attempts)")
+                delay(1_500L)
+            }
+
+            onStep(InstallStep.UPLOAD_OPENIBOOT)
+            var validationFailure: Throwable? = null
+            try {
+                DfuTransport.acquireDfu(usbHost, timeoutMs = 15_000L).use { session ->
+                    val serial = session.readLiveSerial()
+                    // Never send an openiBoot image to an arbitrary DFU device.
+                    // Validate CPID + SecureROM version even when SHAtter was
+                    // skipped or the device already carries a PWND marker.
+                    try {
+                        ShatterExploit.checkDevice(serial)
+                        if (!ShatterExploit.isPwned(serial)) {
+                            throw CodimaException(
+                                "DFU device is not SHAtter-pwned (serial: $serial). " +
+                                    "Disable 'Skip SHAtter' so SHAtter can prepare it."
+                            )
+                        }
+                    } catch (t: Throwable) {
+                        validationFailure = t
+                        throw t
+                    }
+                    log("verified pwned DFU serial: $serial")
+                    log("openiBoot: $loaderName")
+                    DfuTransport.uploadBootloader(session, bootloaderBytes, log) { sent, total ->
+                        onProgress(sent, total)
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                // A failed device check cannot be fixed by retrying the upload.
+                validationFailure?.let { throw it }
+                lastFailure = t
+                log("openiBoot upload attempt $attempt failed: ${t.message}")
+                if (usbHost.findDevice(UsbIds.OPENIBOOT_VID, UsbIds.OPENIBOOT_PID) == null &&
+                    usbHost.findDevice(UsbIds.APPLE_VID, UsbIds.DFU_PID) == null
+                ) {
+                    throw t
+                }
+            }
+
+            onStep(InstallStep.WAIT_OPENIBOOT)
+            try {
+                return DfuTransport.waitForOpeniBoot(
+                    usbHost,
+                    timeoutMs = if (attempt == 1) 30_000L else options.bootTimeoutMs,
+                )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                lastFailure = t
+                log(t.message ?: "openiBoot did not enumerate")
+            }
+        }
+
+        // A late enumeration can still land after the last wait timed out.
+        onStep(InstallStep.WAIT_OPENIBOOT)
+        try {
+            return DfuTransport.waitForOpeniBoot(usbHost, timeoutMs = 15_000L)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            lastFailure = t
+        }
+
+        throw CodimaException(
+            "openiBoot did not start after two upload attempts. " +
+                (lastFailure?.message ?: "The Apple TV stayed in DFU mode."),
+            lastFailure,
+        )
     }
 
     companion object {

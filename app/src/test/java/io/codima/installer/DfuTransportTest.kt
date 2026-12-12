@@ -61,4 +61,22 @@ class DfuTransportTest {
             if (data == null) 0 else data.size - 1
         })
     }
+
+    @Test
+    fun openiBootContinuesWhenFinalRequestsStall() {
+        var dataChunks = 0
+        val image = ByteArray(4) { it.toByte() }
+
+        DfuTransport.uploadOpeniBootProtocol(image, controlOut = { _, request, _, _, data, _ ->
+            when {
+                request == 1 && data == null -> throw CodimaException("final DNLOAD STALL")
+                request == 8 -> throw CodimaException("boot request STALL")
+                request == 4 -> throw CodimaException("DFU abort STALL")
+            }
+            dataChunks++
+            data?.size ?: 0
+        })
+
+        assertEquals(1, dataChunks)
+    }
 }

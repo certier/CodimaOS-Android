@@ -5,12 +5,17 @@ import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.os.Parcel
 import android.os.Process
+import android.os.UserHandle
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
+import rikka.shizuku.ShizukuBinderWrapper
 import rikka.shizuku.ShizukuRemoteProcess
+import rikka.shizuku.SystemServiceHelper
 
 enum class ShizukuState {
     UNAVAILABLE,
@@ -20,6 +25,12 @@ enum class ShizukuState {
 
 object ShizukuController {
     const val PERMISSION_REQUEST_CODE = 1001
+
+    private const val GRANT_ATTEMPTS = 3
+    private const val GRANT_TIMEOUT_MS = 12_000L
+    private const val USB_INTERFACE = "android.hardware.usb.IUsbManager"
+
+    private val grantMutex = Mutex()
 
     val isAvailable: Boolean
         get() = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
@@ -50,12 +61,52 @@ object ShizukuController {
         device: UsbDevice,
         log: (String) -> Unit = {},
     ): Boolean = withContext(Dispatchers.IO) {
-        if (!isGranted) {
-            log("Shizuku permission is not granted")
-            return@withContext false
-        }
+        grantMutex.withLock {
+            if (!isGranted) {
+                log("Shizuku permission is not granted")
+                return@withLock false
+            }
 
-        val encoded = runCatching {
+            val encoded = marshalDevice(device, log) ?: return@withLock false
+            val command = UsbGrantCommand.build(
+                apkPath = context.applicationInfo.sourceDir,
+                encodedDevice = encoded,
+                uid = Process.myUid(),
+            )
+
+            repeat(GRANT_ATTEMPTS) { attempt ->
+                val result = runGrantProcess(command)
+                if (result.granted) {
+                    log("Shizuku USB grant succeeded" + result.detailSuffix())
+                    return@withLock true
+                }
+                log(
+                    "Shizuku USB grant attempt ${attempt + 1}/$GRANT_ATTEMPTS failed" +
+                        result.detailSuffix()
+                )
+                if (attempt < GRANT_ATTEMPTS - 1) {
+                    delay(250L)
+                }
+            }
+
+            if (grantUsbPermissionInProcess(device, log)) {
+                log("USB permission granted through the Shizuku binder")
+                return@withLock true
+            }
+
+            false
+        }
+    }
+
+    private data class GrantResult(
+        val granted: Boolean,
+        val detail: String,
+    ) {
+        fun detailSuffix(): String = if (detail.isBlank()) "" else " ($detail)"
+    }
+
+    private fun marshalDevice(device: UsbDevice, log: (String) -> Unit): String? {
+        return runCatching {
             val parcel = Parcel.obtain()
             try {
                 device.writeToParcel(parcel, 0)
@@ -63,23 +114,16 @@ object ShizukuController {
             } finally {
                 parcel.recycle()
             }
-        }.getOrElse { t ->
-            log("could not marshal USB device: ${t.message}")
-            return@withContext false
-        }
+        }.onFailure { t ->
+            log("could not marshal USB device: ${describe(t)}")
+        }.getOrNull()
+    }
 
-        val apkPath = context.applicationInfo.sourceDir.replace("'", "'\\''")
-        val command = buildString {
-            append("CLASSPATH='").append(apkPath).append("' ")
-            append("app_process /system/bin --nice-name=codima-usbgrant ")
-            append(UsbGrantMain::class.java.name).append(' ')
-            append('\'').append(encoded).append('\'')
-            append(' ').append(Process.myUid())
-        }
-
-        val process = runCatching { startShellProcess(command) }.getOrElse { t ->
-            log("could not start Shizuku shell process: ${t.message}")
-            return@withContext false
+    private suspend fun runGrantProcess(command: String): GrantResult {
+        val process = try {
+            startShellProcess(command)
+        } catch (t: Throwable) {
+            return GrantResult(false, describe(t))
         }
 
         val stdout = StringBuilder()
@@ -95,40 +139,114 @@ object ShizukuController {
             }
         }.apply { isDaemon = true; start() }
 
-        val deadline = System.currentTimeMillis() + 20_000L
-        var finished = false
+        val deadline = System.currentTimeMillis() + GRANT_TIMEOUT_MS
+        var exited = false
         while (System.currentTimeMillis() < deadline) {
-            val exited = runCatching { process.exitValue(); true }.getOrDefault(false)
-            if (exited) {
-                finished = true
+            if (runCatching { process.exitValue() }.isSuccess) {
+                exited = true
                 break
             }
             delay(50L)
         }
-        if (!finished) {
+        if (!exited) {
             runCatching { process.destroy() }
-            log("Shizuku USB grant timed out")
-            return@withContext false
+            outReader.join(500L)
+            errReader.join(500L)
+            val output = outputDetail(stdout, stderr)
+            return GrantResult(
+                false,
+                if (output.isBlank()) "helper timed out" else "helper timed out: $output",
+            )
         }
+
         outReader.join(1_000L)
         errReader.join(1_000L)
 
-        val ok = stdout.contains("OK")
-        val detail = stderr.trim().ifBlank { stdout.trim() }
-        log(
-            "Shizuku USB grant " + (if (ok) "succeeded" else "failed") +
-                if (detail.isNotBlank()) " ($detail)" else ""
-        )
-        ok
+        val granted = stdout.toString().lineSequence().any { it.trim() == "OK" }
+        return GrantResult(granted, outputDetail(stdout, stderr))
+    }
+
+    private fun outputDetail(stdout: StringBuilder, stderr: StringBuilder): String {
+        val text = (stderr.toString() + "\n" + stdout.toString()).trim()
+        return text.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+    }
+
+    /**
+     * Fallback that forwards binder transactions to the usb service through
+     * Shizuku (executing as shell) instead of spawning app_process.
+     */
+    private fun grantUsbPermissionInProcess(
+        device: UsbDevice,
+        log: (String) -> Unit,
+    ): Boolean {
+        return runCatching {
+            val service = SystemServiceHelper.getSystemService("usb")
+                ?: error("usb service unavailable")
+            val wrapper = ShizukuBinderWrapper(service)
+            val uid = Process.myUid()
+            val user = UserHandle.getUserHandleForUid(uid)
+            val stub = Class.forName("android.hardware.usb.IUsbManager\$Stub")
+
+            fun transactionCode(name: String): Int {
+                val field = stub.getDeclaredField("TRANSACTION_$name")
+                field.isAccessible = true
+                return field.getInt(null)
+            }
+
+            fun transact(name: String, writeArguments: (Parcel) -> Unit): Boolean {
+                val data = Parcel.obtain()
+                val reply = Parcel.obtain()
+                try {
+                    data.writeInterfaceToken(USB_INTERFACE)
+                    writeArguments(data)
+                    if (!wrapper.transact(transactionCode(name), data, reply, 0)) {
+                        return false
+                    }
+                    reply.readException()
+                    return true
+                } finally {
+                    data.recycle()
+                    reply.recycle()
+                }
+            }
+
+            try {
+                transact("setDevicePersistentPermission") { data ->
+                    device.writeToParcel(data, 0)
+                    data.writeInt(uid)
+                    user.writeToParcel(data, 0)
+                    data.writeInt(1)
+                }
+            } catch (t: Throwable) {
+                log("in-process persistent USB grant failed: ${describe(t)}")
+                try {
+                    transact("grantDevicePermission") { data ->
+                        device.writeToParcel(data, 0)
+                        data.writeInt(uid)
+                    }
+                } catch (transient: Throwable) {
+                    log("in-process transient USB grant failed: ${describe(transient)}")
+                    false
+                }
+            }
+        }.onFailure { t ->
+            log("in-process USB grant failed: ${describe(t)}")
+        }.getOrDefault(false)
     }
 
     private fun startShellProcess(command: String): ShizukuRemoteProcess {
-        val method = Shizuku::class.java.getDeclaredMethod(
-            "newProcess",
-            Array<String>::class.java,
-            Array<String>::class.java,
-            String::class.java,
-        )
+        val method = try {
+            Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java,
+            )
+        } catch (t: NoSuchMethodException) {
+            throw IllegalStateException(
+                "installed Shizuku does not expose newProcess; update the app", t
+            )
+        }
         method.isAccessible = true
         val result = method.invoke(
             null,
@@ -137,5 +255,10 @@ object ShizukuController {
             null,
         )
         return result as ShizukuRemoteProcess
+    }
+
+    private fun describe(t: Throwable): String {
+        val message = (t.message ?: "").replace('\n', ' ').take(300)
+        return if (message.isBlank()) t.javaClass.simpleName else "${t.javaClass.simpleName}: $message"
     }
 }

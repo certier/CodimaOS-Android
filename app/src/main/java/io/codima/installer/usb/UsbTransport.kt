@@ -85,13 +85,25 @@ class UsbSession(
         }.getOrDefault(0)
 
         if (iSerial > 0) {
+            val langId = runCatching {
+                val langBuf = ByteArray(4)
+                val n = connection.controlTransfer(
+                    0x80, 0x06, 0x0300, 0, langBuf, langBuf.size, 1000
+                )
+                if (n >= 4) {
+                    (langBuf[2].toInt() and 0xFF) or ((langBuf[3].toInt() and 0xFF) shl 8)
+                } else {
+                    0x0409
+                }
+            }.getOrDefault(0x0409)
+
             val str = runCatching {
                 val strBuf = ByteArray(255)
                 val n = connection.controlTransfer(
                     0x80,
                     0x06,
                     0x0300 or iSerial,
-                    0x0409,
+                    langId,
                     strBuf,
                     strBuf.size,
                     1000,
@@ -205,8 +217,21 @@ class UsbHostController(
         if (usbManager.hasPermission(device)) return true
         val granter = autoGranter
         if (granter != null) {
-            val grantedByShell = runCatching { granter.invoke(device) }.getOrDefault(false)
-            if (grantedByShell && usbManager.hasPermission(device)) return true
+            val grantedByShell = try {
+                granter.invoke(device)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                false
+            }
+            if (grantedByShell) {
+                // The framework can pick up a shell-side grant a few
+                // milliseconds late; do not pop the system dialog meanwhile.
+                repeat(10) {
+                    if (usbManager.hasPermission(device)) return true
+                    delay(100L)
+                }
+            }
         }
         register()
 
