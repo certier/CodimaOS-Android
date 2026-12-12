@@ -6,15 +6,37 @@ object DfuTransport {
     suspend fun acquireDfu(
         usbHost: UsbHostController,
         timeoutMs: Long = 60_000L,
+        serialMatch: String? = null,
     ): UsbSession = usbHost.acquire(
         vid = UsbIds.APPLE_VID,
         pid = UsbIds.DFU_PID,
+        serialMatch = serialMatch,
         timeoutMs = timeoutMs,
         pollIntervalMs = 250L,
         selectConfiguration = true,
         notFoundMessage = "No Apple TV in DFU mode (05ac:1227) found.\n" +
             "Put the Apple TV in DFU mode: unplug power, hold Menu + Play/Pause on the remote, " +
             "reconnect power, and keep holding for ~7 seconds until the LED flashes rapidly.",
+    )
+
+    suspend fun acquireAppleTvDfu(
+        usbHost: UsbHostController,
+        timeoutMs: Long = 60_000L,
+    ): UsbSession = usbHost.acquire(
+        vid = UsbIds.APPLE_VID,
+        pid = UsbIds.DFU_PID,
+        timeoutMs = timeoutMs,
+        pollIntervalMs = 250L,
+        permissionTimeoutMs = timeoutMs,
+        selectConfiguration = true,
+        serialPredicate = { serial ->
+            runCatching {
+                ShatterExploit.checkDevice(serial)
+                ShatterExploit.stableDeviceMatch(serial)
+            }.isSuccess
+        },
+        notFoundMessage = "No supported AppleTV2,1 in DFU mode was found. " +
+            "Expected CPID:8930, BDID:10 and SRTG:[iBoot-574.4].",
     )
 
     suspend fun waitForOpeniBoot(

@@ -311,6 +311,7 @@ class UsbHostController(
         vid: Int,
         pid: Int,
         serialMatch: String? = null,
+        serialPredicate: ((String) -> Boolean)? = null,
         timeoutMs: Long = 8_000L,
         pollIntervalMs: Long = 100L,
         permissionTimeoutMs: Long = 60_000L,
@@ -320,9 +321,12 @@ class UsbHostController(
         val deadline = System.currentTimeMillis() + timeoutMs
         var permissionDenied = false
         while (true) {
-            val candidates = usbManager.deviceList.values.filter {
-                it.vendorId == vid && it.productId == pid
-            }
+            // Prefer devices the app can already inspect. When identity
+            // filtering is requested, this avoids prompting for an unrelated
+            // Apple DFU device before checking a permitted Apple TV.
+            val candidates = usbManager.deviceList.values
+                .filter { it.vendorId == vid && it.productId == pid }
+                .sortedByDescending { usbManager.hasPermission(it) }
             for (dev in candidates) {
                 if (!usbManager.hasPermission(dev)) {
                     val granted = requestPermission(dev, timeoutMs = permissionTimeoutMs)
@@ -339,11 +343,27 @@ class UsbHostController(
                     if (usbManager.deviceList[dev.deviceName] == null) continue
                     throw e
                 }
-                if (serialMatch == null) {
+                if (serialMatch == null && serialPredicate == null) {
                     return session
                 }
-                val serial = session.readLiveSerial()
-                if (serial.contains(serialMatch)) {
+                val serial = try {
+                    session.readLiveSerial()
+                } catch (t: Throwable) {
+                    session.close()
+                    throw CodimaException(
+                        "Could not read the Apple USB serial descriptor while selecting a target: ${t.message}",
+                        t,
+                    )
+                }
+                val matchesSerial = serialMatch == null ||
+                    serial.trim().split(Regex("\\s+")).contains(serialMatch)
+                val matchesPredicate = try {
+                    serialPredicate?.invoke(serial) ?: true
+                } catch (t: Throwable) {
+                    session.close()
+                    throw t
+                }
+                if (matchesSerial && matchesPredicate) {
                     return session
                 }
                 session.close()

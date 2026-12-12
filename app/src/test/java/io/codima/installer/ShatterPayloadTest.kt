@@ -52,9 +52,40 @@ class ShatterPayloadTest {
         val valid = "CPID:8930 CPRV:20 CPFM:03 SCEP:02 BDID:10 ECID:00001234 SRTG:[iBoot-574.4]"
         ShatterExploit.checkDevice(valid)
         assertFalse(ShatterExploit.isPwned(valid))
+        assertFalse(ShatterExploit.isPwned("$valid NOTPWND:[SHAtter]"))
 
         val pwned = "$valid PWND:[SHAtter]"
         assertTrue(ShatterExploit.isPwned(pwned))
+        assertTrue(ShatterExploit.hasForeignPwnedMarker("$valid PWND:[limera1n]"))
+        assertFalse(ShatterExploit.hasForeignPwnedMarker(pwned))
+        assertFalse(
+            ShatterExploit.hasForeignPwnedMarker("$valid NOTPWND:[limera1n]")
+        )
+    }
+
+    @Test
+    fun stableDeviceMatchExtractsEcIDCaseInsensitively() {
+        val serial = "CPID:8930 BDID:10 ecid:00001234 SRTG:[iBoot-574.4]"
+        assertEquals("ecid:00001234", ShatterExploit.stableDeviceMatch(serial))
+    }
+
+    @Test(expected = CodimaException::class)
+    fun stableDeviceMatchRejectsMissingEcID() {
+        ShatterExploit.stableDeviceMatch("CPID:8930 BDID:10 SRTG:[iBoot-574.4]")
+    }
+
+    @Test(expected = CodimaException::class)
+    fun rejectsDifferentA4BoardId() {
+        ShatterExploit.checkDevice(
+            "CPID:8930 CPRV:20 SCEP:02 BDID:00 ECID:00001234 SRTG:[iBoot-574.4]"
+        )
+    }
+
+    @Test(expected = CodimaException::class)
+    fun rejectsCpidPrefixCollision() {
+        ShatterExploit.checkDevice(
+            "CPID:89300 CPRV:20 SCEP:02 BDID:10 ECID:00001234 SRTG:[iBoot-574.4]"
+        )
     }
 
     @Test(expected = CodimaException::class)

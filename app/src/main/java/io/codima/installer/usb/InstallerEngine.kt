@@ -34,24 +34,56 @@ class InstallerEngine(
     private val shellcodeProvider: () -> ByteArray,
 ) {
     suspend fun inspectConnectedAppleTv(log: (String) -> Unit = {}): DeviceInspection {
-        val dfuDev = usbHost.findDevice(UsbIds.APPLE_VID, UsbIds.DFU_PID)
-        if (dfuDev != null) {
+        val dfuDevices = usbHost.allUsbDevices()
+            .filter { it.vendorId == UsbIds.APPLE_VID && it.productId == UsbIds.DFU_PID }
+            .sortedByDescending { usbHost.hasPermission(it) }
+
+        var permissionNeeded: DeviceInspection? = null
+        var unsupportedDevice: DeviceInspection? = null
+        for (dfuDev in dfuDevices) {
             val hasPerm = usbHost.hasPermission(dfuDev)
             if (!hasPerm) {
-                return DeviceInspection(
-                    stateLabel = "Apple TV in DFU mode (USB permission needed)",
-                    vidPid = "05ac:1227",
-                    serial = null,
-                    isPwned = false,
-                    hasPermission = false,
-                )
+                if (permissionNeeded == null) {
+                    permissionNeeded = DeviceInspection(
+                        stateLabel = "Apple DFU device detected (USB permission needed)",
+                        vidPid = "05ac:1227",
+                        serial = null,
+                        isPwned = false,
+                        hasPermission = false,
+                    )
+                }
+                continue
             }
+
             val serial = runCatching {
                 usbHost.openDevice(dfuDev).use { it.readLiveSerial() }
-            }.getOrNull() ?: ""
+            }.getOrNull().orEmpty()
+            val supportedTarget = runCatching {
+                ShatterExploit.checkDevice(serial)
+                ShatterExploit.stableDeviceMatch(serial)
+            }.isSuccess
+            if (!supportedTarget) {
+                if (unsupportedDevice == null) {
+                    unsupportedDevice = DeviceInspection(
+                        stateLabel = "Unsupported DFU hardware (not AppleTV2,1)",
+                        vidPid = "05ac:1227",
+                        serial = serial.ifBlank { null },
+                        isPwned = false,
+                        hasPermission = true,
+                    )
+                }
+                continue
+            }
+
             val pwned = ShatterExploit.isPwned(serial)
+            val foreignPwned = ShatterExploit.hasForeignPwnedMarker(serial)
+            val stateLabel = when {
+                pwned -> "Pwned DFU (ready for openiBoot)"
+                foreignPwned -> "DFU pwned by another exploit (re-enter DFU)"
+                else -> "DFU Mode (unpwned)"
+            }
             return DeviceInspection(
-                stateLabel = if (pwned) "Pwned DFU (ready for openiBoot)" else "DFU Mode (unpwned)",
+                stateLabel = stateLabel,
                 vidPid = "05ac:1227",
                 serial = serial.ifBlank { null },
                 isPwned = pwned,
@@ -71,6 +103,9 @@ class InstallerEngine(
             )
         }
 
+        permissionNeeded?.let { return it }
+        unsupportedDevice?.let { return it }
+
         val all = usbHost.allUsbDevices()
         if (all.isNotEmpty()) {
             log("other USB devices attached: ${all.joinToString { "%04x:%04x".format(it.vendorId, it.productId) }}")
@@ -87,8 +122,12 @@ class InstallerEngine(
 
     suspend fun pwnOnly(log: (String) -> Unit): String {
         val shellcode = shellcodeProvider()
-        ShatterExploit.exploit(usbHost, shellcode, log = log)
-        return DfuTransport.acquireDfu(usbHost, timeoutMs = 10_000L).use { session ->
+        val result = ShatterExploit.exploit(usbHost, shellcode, log = log)
+        return DfuTransport.acquireDfu(
+            usbHost,
+            timeoutMs = 10_000L,
+            serialMatch = result.serialMatch,
+        ).use { session ->
             session.readLiveSerial()
         }
     }
@@ -125,19 +164,31 @@ class InstallerEngine(
         // Check if openiBoot is already running; if so, skip straight to kernel push.
         val alreadyOpeniBoot =
             usbHost.findDevice(UsbIds.OPENIBOOT_VID, UsbIds.OPENIBOOT_PID) != null
+        var targetSerialMatch: String? = null
         if (alreadyOpeniBoot) {
             log("openiBoot console (0525:1280) is already connected; skipping DFU/SHAtter")
         } else if (options.skipExploit) {
             log("skipping SHAtter exploit (--no-exploit)")
+            targetSerialMatch = DfuTransport.acquireAppleTvDfu(
+                usbHost,
+                timeoutMs = options.dfuWaitTimeoutMs,
+            ).use { session ->
+                val serial = session.readLiveSerial()
+                ShatterExploit.checkDevice(serial)
+                ShatterExploit.stableDeviceMatch(serial)
+            }
+            log("selected DFU target by ECID: $targetSerialMatch")
         } else {
             onStep(InstallStep.PWN_DFU)
             log("waiting up to ${options.dfuWaitTimeoutMs / 1000}s for Apple TV in DFU mode")
-            ShatterExploit.exploit(
+            val result = ShatterExploit.exploit(
                 usbHost = usbHost,
                 shellcode = shellcodeProvider(),
                 waitTimeoutMs = options.dfuWaitTimeoutMs,
                 log = log,
             )
+            targetSerialMatch = result.serialMatch
+            log("SHAtter target locked to $targetSerialMatch")
         }
 
         val oibSession = if (alreadyOpeniBoot) {
@@ -147,6 +198,8 @@ class InstallerEngine(
             uploadOpeniBootWithRetries(
                 loaderName = loaderFile.name,
                 bootloaderBytes = bootloaderBytes,
+                serialMatch = targetSerialMatch
+                    ?: throw CodimaException("No Apple TV ECID was selected for the DFU upload"),
                 options = options,
                 onStep = onStep,
                 onProgress = onProgress,
@@ -186,6 +239,7 @@ class InstallerEngine(
     private suspend fun uploadOpeniBootWithRetries(
         loaderName: String,
         bootloaderBytes: ByteArray,
+        serialMatch: String,
         options: InstallOptions,
         onStep: (InstallStep) -> Unit,
         onProgress: (sent: Int, total: Int) -> Unit,
@@ -212,7 +266,11 @@ class InstallerEngine(
             var validationFailure: Throwable? = null
             var uploadCompleted = false
             try {
-                DfuTransport.acquireDfu(usbHost, timeoutMs = 15_000L).use { session ->
+                DfuTransport.acquireDfu(
+                    usbHost,
+                    timeoutMs = 15_000L,
+                    serialMatch = serialMatch,
+                ).use { session ->
                     val serial = session.readLiveSerial()
                     // Never send an openiBoot image to an arbitrary DFU device.
                     // Validate CPID + SecureROM version even when SHAtter was
