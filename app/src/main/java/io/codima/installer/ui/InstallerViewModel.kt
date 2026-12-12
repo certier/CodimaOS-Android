@@ -293,6 +293,11 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun requestUsbPermission() {
+        if (ShizukuController.isAvailable && !ShizukuController.isGranted) {
+            appendLog("Shizuku is running; requesting its one-time API approval instead of an Android USB dialog")
+            requestShizukuPermission()
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val dev = usbHost.findDevice(UsbIds.APPLE_VID, UsbIds.DFU_PID)
                 ?: usbHost.findDevice(UsbIds.OPENIBOOT_VID, UsbIds.OPENIBOOT_PID)
