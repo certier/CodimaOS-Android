@@ -397,7 +397,7 @@ fun CodimaInstallerScreen(
                 HorizontalDivider(color = CardBorder, modifier = Modifier.padding(vertical = 6.dp))
                 ToggleRow(
                     title = "Skip Bundle SHA-256 Verification",
-                    subtitle = "Useful for custom-repacked .tar.xz bundles",
+                    subtitle = "Skips manifest file-list checks only; the standard openiBoot SHA-256 and size pin is still enforced.",
                     checked = state.skipVerify,
                     enabled = !state.isInstalling && !state.isLoadingBundle,
                     onCheckedChange = onToggleSkipVerify,

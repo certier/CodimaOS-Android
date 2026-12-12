@@ -128,6 +128,21 @@ class BundleLoaderTest {
         bundle.resolveBootloaderFile(false)
     }
 
+    @Test(expected = CodimaException::class)
+    fun skipManifestChecksumsDoesNotSkipStandardOpeniBootPin() {
+        val tarBytes = makeTarBytes(buildSampleFiles())
+        val dest = File(tempFolder.root, "out-skip-checksum-openiboot")
+        val bundle = BundleLoader.loadFromStream(
+            rawStream = ByteArrayInputStream(tarBytes),
+            archiveName = "CodimaOS-atv2-custom.tar",
+            destDir = dest,
+            verifyChecksums = false,
+        )
+        // The standard openiBoot SHA-256/size safety pin is independent of
+        // manifest checksums and must still reject this repacked fake image.
+        bundle.resolveBootloaderFile(false)
+    }
+
     @Test
     fun loadsTarGzInsideZipArtifact() {
         val tarBytes = makeTarBytes(buildSampleFiles())

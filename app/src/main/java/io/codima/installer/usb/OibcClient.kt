@@ -175,6 +175,14 @@ class OibcClient private constructor(
         onProgress: ((sent: Int, total: Int) -> Unit)? = null,
     ) {
         sendFile(kernel, FILE_ADDR, log, onProgress)
+        // This same staging address is intentional. Upstream openiBoot's
+        // actions.c cmd_setup_kernel() copies received_file_size bytes from
+        // 0x09000000 into a separately allocated buffer when it handles
+        // "kernel". Only after that command completes do we send the initrd
+        // to the same staging address; cmd_setup_initrd() makes its own copy.
+        // Reference: iDroid-Project/openiBoot, actions.c:
+        // https://github.com/iDroid-Project/openiBoot/blob/866562fdb1cfd019bcd77885c80fbf0af65d5c15/actions.c
+        // The matching sendfile receiver is acm/acm.c in that revision.
         val reply = command(
             "kernel \"console=tty0 loglevel=6 vt.global_cursor_default=0 consoleblank=0\"",
             log = log,

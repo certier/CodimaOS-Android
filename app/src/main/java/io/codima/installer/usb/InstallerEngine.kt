@@ -15,8 +15,6 @@ enum class InstallStep(val label: String) {
 data class InstallOptions(
     val useDisplayBootloader: Boolean = false,
     val externalInitrd: Boolean = false,
-    val skipExploit: Boolean = false,
-    val noBoot: Boolean = false,
     val dfuWaitTimeoutMs: Long = 60_000L,
     val bootTimeoutMs: Long = 60_000L,
 )
@@ -167,17 +165,6 @@ class InstallerEngine(
         var targetSerialMatch: String? = null
         if (alreadyOpeniBoot) {
             log("openiBoot console (0525:1280) is already connected; skipping DFU/SHAtter")
-        } else if (options.skipExploit) {
-            log("skipping SHAtter exploit (--no-exploit)")
-            targetSerialMatch = DfuTransport.acquireAppleTvDfu(
-                usbHost,
-                timeoutMs = options.dfuWaitTimeoutMs,
-            ).use { session ->
-                val serial = session.readLiveSerial()
-                ShatterExploit.checkDevice(serial)
-                ShatterExploit.stableDeviceMatch(serial)
-            }
-            log("selected DFU target by ECID: $targetSerialMatch")
         } else {
             onStep(InstallStep.PWN_DFU)
             log("waiting up to ${options.dfuWaitTimeoutMs / 1000}s for Apple TV in DFU mode")
@@ -216,7 +203,7 @@ class InstallerEngine(
             console.boot(
                 kernel = kernelBytes,
                 initrd = initrdBytes,
-                boot = !options.noBoot,
+                boot = true,
                 log = log,
             ) { sent, total ->
                 onProgress(sent, total)
@@ -228,12 +215,10 @@ class InstallerEngine(
             }
         }
 
-        if (!options.noBoot) {
-            onStep(InstallStep.BOOT_OS)
-            log("CodimaOS is booting!")
-            log("The Apple TV should switch to 720p HDMI output.")
-            log("Keep USB attached: AppleTV2,1 boot is tethered.")
-        }
+        onStep(InstallStep.BOOT_OS)
+        log("CodimaOS is booting!")
+        log("The Apple TV should switch to 720p HDMI output.")
+        log("Keep USB attached: AppleTV2,1 boot is tethered.")
     }
 
     private suspend fun uploadOpeniBootWithRetries(
