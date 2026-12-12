@@ -153,6 +153,7 @@ class UsbSession(
 class UsbHostController(
     context: Context,
     private val autoGranter: (suspend (UsbDevice) -> Boolean)? = null,
+    private val requireAutoGrantWhenAvailable: (() -> Boolean)? = null,
 ) {
     private val appContext = context.applicationContext
     private val usbManager = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -227,10 +228,24 @@ class UsbHostController(
             if (grantedByShell) {
                 // The framework can pick up a shell-side grant a few
                 // milliseconds late; do not pop the system dialog meanwhile.
-                repeat(10) {
+                repeat(20) {
                     if (usbManager.hasPermission(device)) return true
                     delay(100L)
                 }
+                throw CodimaException(
+                    "Shizuku reported a USB grant for " +
+                        "%04x:%04x".format(device.vendorId, device.productId) +
+                        " but Android still reports hasPermission=false. " +
+                        "Refusing to show a second USB permission dialog."
+                )
+            }
+            if (requireAutoGrantWhenAvailable?.invoke() == true) {
+                throw CodimaException(
+                    "Shizuku is connected but could not grant USB access for " +
+                        "%04x:%04x".format(device.vendorId, device.productId) +
+                        ". Check Shizuku API permission and its USB grant diagnostics. " +
+                        "No Android USB dialog was opened."
+                )
             }
         }
         register()
