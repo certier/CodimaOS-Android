@@ -76,10 +76,43 @@ object DfuTransport {
         }
     }
 
+    /**
+     * Reset DFU transfer counters before SHAtter stages.
+     *
+     * Both ipwndfu's reference implementation (asserting a zero-length
+     * response) and primepwn (checking the libirecovery result) treat this
+     * request as required. Only the final DFU_ABORT after the Apple A4 boot
+     * request is best-effort.
+     */
+    internal fun resetCountersProtocol(
+        controlOut: (
+            requestType: Int,
+            request: Int,
+            value: Int,
+            index: Int,
+            data: ByteArray?,
+            timeoutMs: Int,
+        ) -> Int,
+    ) {
+        val result = try {
+            controlOut(0x21, 4, 0, 0, null, 1000)
+        } catch (t: Throwable) {
+            throw CodimaException(
+                "DFU counter reset (0x21/4) failed; stopping SHAtter before continuing.",
+                t,
+            )
+        }
+        if (result != 0) {
+            throw CodimaException(
+                "DFU counter reset (0x21/4) returned unexpected length $result (expected 0)."
+            )
+        }
+    }
+
     fun resetCounters(session: UsbSession) {
-        // primepwn/ipwndfu treat this as best effort; a STALL here must not
-        // abort the exploit or the subsequent openiBoot upload.
-        runCatching { session.controlOut(0x21, 4, 0, 0, null, 1000) }
+        resetCountersProtocol { requestType, request, value, index, data, timeoutMs ->
+            session.controlOut(requestType, request, value, index, data, timeoutMs)
+        }
     }
 
     /** Raw DFU upload used by SHAtter; block number is intentionally zero. */
