@@ -27,6 +27,17 @@ object UsbIds {
     const val OPENIBOOT_PID = 0x1280
 }
 
+internal object UsbCandidateFailurePolicy {
+    /**
+     * During identity-filtered scans, a broken candidate must not prevent
+     * inspection of another device with the same VID:PID. Without identity
+     * filtering, retain the old behavior except for a device that detached.
+     */
+    fun shouldRetry(identityFiltering: Boolean, deviceStillListed: Boolean): Boolean {
+        return identityFiltering || !deviceStillListed
+    }
+}
+
 class UsbSession(
     val device: UsbDevice,
     val connection: UsbDeviceConnection,
@@ -319,7 +330,20 @@ class UsbHostController(
         notFoundMessage: String,
     ): UsbSession {
         val deadline = System.currentTimeMillis() + timeoutMs
+        val identityFiltering = serialMatch != null || serialPredicate != null
         var permissionDenied = false
+        var lastCandidateFailure: String? = null
+
+        fun recordCandidateFailure(dev: UsbDevice, operation: String, failure: Throwable) {
+            val detail = (failure.message ?: failure.javaClass.simpleName)
+                .replace('\\n', ' ')
+                .take(240)
+            lastCandidateFailure =
+                "${dev.vendorId.toString(16).padStart(4, '0')}:" +
+                    "${dev.productId.toString(16).padStart(4, '0')} " +
+                    "(${dev.deviceName}) $operation failed: $detail"
+        }
+
         while (true) {
             // Prefer devices the app can already inspect. When identity
             // filtering is requested, this avoids prompting for an unrelated
@@ -329,53 +353,86 @@ class UsbHostController(
                 .sortedByDescending { usbManager.hasPermission(it) }
             for (dev in candidates) {
                 if (!usbManager.hasPermission(dev)) {
-                    val granted = requestPermission(dev, timeoutMs = permissionTimeoutMs)
+                    val granted = try {
+                        requestPermission(dev, timeoutMs = permissionTimeoutMs)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (failure: Throwable) {
+                        if (!UsbCandidateFailurePolicy.shouldRetry(
+                                identityFiltering,
+                                usbManager.deviceList[dev.deviceName] != null,
+                            )
+                        ) {
+                            throw failure
+                        }
+                        permissionDenied = true
+                        recordCandidateFailure(dev, "USB permission", failure)
+                        continue
+                    }
                     if (!granted) {
                         permissionDenied = true
+                        lastCandidateFailure =
+                            "${dev.vendorId.toString(16).padStart(4, '0')}:" +
+                                "${dev.productId.toString(16).padStart(4, '0')} " +
+                                "(${dev.deviceName}) USB permission was not granted"
                         continue
                     }
                 }
+
                 val session = try {
                     openDevice(dev, selectConfiguration = selectConfiguration)
-                } catch (e: CodimaException) {
-                    // A transient detach during DFU -> openiBoot re-enumeration
-                    // is normal. Keep polling until the requested VID:PID appears.
-                    if (usbManager.deviceList[dev.deviceName] == null) continue
-                    throw e
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Throwable) {
+                    val stillListed = usbManager.deviceList[dev.deviceName] != null
+                    if (!UsbCandidateFailurePolicy.shouldRetry(identityFiltering, stillListed)) {
+                        throw failure
+                    }
+                    recordCandidateFailure(dev, "openDevice", failure)
+                    continue
                 }
-                if (serialMatch == null && serialPredicate == null) {
+
+                if (!identityFiltering) {
                     return session
                 }
+
                 val serial = try {
                     session.readLiveSerial()
-                } catch (t: Throwable) {
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     session.close()
-                    throw CodimaException(
-                        "Could not read the Apple USB serial descriptor while selecting a target: ${t.message}",
-                        t,
-                    )
+                    throw cancelled
+                } catch (failure: Throwable) {
+                    session.close()
+                    recordCandidateFailure(dev, "serial descriptor read", failure)
+                    continue
                 }
+
                 val matchesSerial = serialMatch == null ||
                     serial.trim().split(Regex("\\s+")).contains(serialMatch)
                 val matchesPredicate = try {
                     serialPredicate?.invoke(serial) ?: true
-                } catch (t: Throwable) {
+                } catch (failure: Throwable) {
                     session.close()
-                    throw t
+                    recordCandidateFailure(dev, "identity check", failure)
+                    continue
                 }
                 if (matchesSerial && matchesPredicate) {
                     return session
                 }
                 session.close()
             }
+
             if (System.currentTimeMillis() >= deadline) {
-                if (permissionDenied) {
-                    throw CodimaException(
-                        "USB permission was not granted for ${vid.toString(16).padStart(4, '0')}:" +
-                            "${pid.toString(16).padStart(4, '0')}."
-                    )
+                val baseMessage = if (permissionDenied && !identityFiltering) {
+                    "USB permission was not granted for ${vid.toString(16).padStart(4, '0')}:" +
+                        "${pid.toString(16).padStart(4, '0')}."
+                } else {
+                    notFoundMessage
                 }
-                throw CodimaException(notFoundMessage)
+                val diagnostic = lastCandidateFailure?.let {
+                    " Last candidate diagnostic: $it."
+                }.orEmpty()
+                throw CodimaException(baseMessage + diagnostic)
             }
             delay(pollIntervalMs)
         }
