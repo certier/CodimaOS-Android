@@ -66,6 +66,7 @@ data class InstallerUiState(
         isPwned = false,
         hasPermission = false,
     ),
+    val usbInventory: List<String> = emptyList(),
     val errorMessage: String? = null,
     val logs: List<String> = emptyList(),
 )
@@ -73,9 +74,13 @@ data class InstallerUiState(
 class InstallerViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val preferences = appContext.getSharedPreferences("codima_installer", Context.MODE_PRIVATE)
-    private val usbHost = UsbHostController(appContext) { device ->
-        ShizukuController.grantUsbPermission(appContext, device) { msg -> appendLog(msg) }
-    }
+    private val usbHost = UsbHostController(
+        context = appContext,
+        autoGranter = { device ->
+            ShizukuController.grantUsbPermission(appContext, device) { msg -> appendLog(msg) }
+        },
+        requireAutoGrantWhenAvailable = { ShizukuController.isAvailable },
+    )
     private val engine = InstallerEngine(usbHost) {
         appContext.assets.open("SHAtter-shellcode.bin").use { it.readBytes() }
     }
@@ -92,10 +97,14 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     @Volatile private var autoInstallAttempted = false
     private var autoShizukuPermissionRequested = false
 
-    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, result ->
         refreshShizuku()
-        if (_uiState.value.shizukuState != ShizukuState.PERMISSION_REQUIRED) {
+        if (result == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             autoShizukuPermissionRequested = false
+            appendLog("Shizuku API permission granted; auto-granting connected USB devices")
+            grantConnectedTargetDevices()
+        } else {
+            appendLog("Shizuku API permission denied; no per-device USB dialog will be opened while Shizuku is running")
         }
         maybeAutoInstall()
     }
@@ -103,6 +112,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
         refreshShizuku()
         requestAutoShizukuPermission()
+        if (ShizukuController.isGranted) grantConnectedTargetDevices()
         maybeAutoInstall()
     }
 
@@ -167,13 +177,21 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun requestPermissionForDevice(device: UsbDevice) {
-        val viaShizuku = ShizukuController.state == ShizukuState.READY
+        if (ShizukuController.isAvailable && !ShizukuController.isGranted) {
+            appendLog(
+                "USB device attached: %04x:%04x; waiting for one-time Shizuku API approval"
+                    .format(device.vendorId, device.productId)
+            )
+            requestAutoShizukuPermission()
+            return
+        }
+        val viaShizuku = ShizukuController.isGranted
         appendLog(
             "USB device attached: %04x:%04x; %s"
                 .format(
                     device.vendorId,
                     device.productId,
-                    if (viaShizuku) "granting access through Shizuku" else "requesting Android USB permission",
+                    if (viaShizuku) "granting access through Shizuku shell" else "requesting Android USB permission (Shizuku unavailable)",
                 )
         )
         // Request as soon as Android reports the new interface. The install
@@ -269,7 +287,8 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch(Dispatchers.IO) {
             if (_uiState.value.isInstalling) return@launch
             val info = engine.inspectConnectedAppleTv()
-            _uiState.update { it.copy(deviceInspection = info) }
+            val inventory = usbInventorySnapshot()
+            _uiState.update { it.copy(deviceInspection = info, usbInventory = inventory) }
         }
     }
 
@@ -307,12 +326,36 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun requestAutoShizukuPermission() {
-        if (!_uiState.value.autoInstallLatest) return
         if (_uiState.value.shizukuState != ShizukuState.PERMISSION_REQUIRED) return
         if (autoShizukuPermissionRequested) return
         autoShizukuPermissionRequested = true
         requestShizukuPermission()
     }
+
+    private fun grantConnectedTargetDevices() {
+        if (!ShizukuController.isGranted) return
+        usbHost.allUsbDevices()
+            .filter(::isCodimaUsbDevice)
+            .forEach(::requestPermissionForDevice)
+    }
+
+    private fun usbInventorySnapshot(): List<String> =
+        usbHost.allUsbDevices()
+            .sortedWith(compareBy({ it.vendorId }, { it.productId }, { it.deviceName }))
+            .map { device ->
+                val id = "%04X:%04X".format(device.vendorId, device.productId)
+                val permission = if (usbHost.hasPermission(device)) "granted" else "not granted"
+                val interfaces = (0 until device.interfaceCount).joinToString("; ") { index ->
+                    val intf = device.getInterface(index)
+                    "if$index class=%02x sub=%02x proto=%02x eps=%d".format(
+                        intf.interfaceClass,
+                        intf.interfaceSubclass,
+                        intf.interfaceProtocol,
+                        intf.endpointCount,
+                    )
+                }.ifBlank { "no interfaces exposed" }
+                "$id • " + device.deviceName + " • permission=" + permission + " • " + interfaces
+            }
 
     fun setAutoInstallLatest(enabled: Boolean) {
         preferences.edit().putBoolean(KEY_AUTO_INSTALL, enabled).apply()
@@ -431,13 +474,28 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun runDoctor() {
         viewModelScope.launch(Dispatchers.IO) {
-            appendLog("--- USB Doctor ---")
+            appendLog("--- USB / ADB Shell Doctor ---")
+            appendLog("Shizuku: " + ShizukuController.state + "; API granted: " + ShizukuController.isGranted)
+            appendLog("Native USB reset: " + if (NativeUsb.isLoaded) "available" else "unavailable")
+            val inventory = usbInventorySnapshot()
+            appendLog("USB host devices detected: " + inventory.size)
+            inventory.forEach { appendLog("USB: " + it) }
+            if (ShizukuController.isGranted) {
+                runCatching { ShizukuController.dumpUsbService() }
+                    .onSuccess { dump ->
+                        appendLog("--- dumpsys usb (Shizuku shell) ---")
+                        dump.lineSequence().take(100).forEach { appendLog(it) }
+                    }
+                    .onFailure { appendLog("dumpsys usb failed: " + it.message) }
+            } else {
+                appendLog("ADB/Shizuku shell diagnostics unavailable; approve Shizuku API once to enable them")
+            }
             val info = engine.inspectConnectedAppleTv { appendLog(it) }
-            appendLog("status: ${info.stateLabel}")
+            appendLog("status: " + info.stateLabel)
             info.vidPid?.let { appendLog("vid:pid: $it") }
             info.serial?.let { appendLog("serial: $it") }
             appendLog("native USBDEVFS_RESET: ${if (NativeUsb.isLoaded) "loaded" else "not loaded"}")
-            _uiState.update { it.copy(deviceInspection = info) }
+            _uiState.update { it.copy(deviceInspection = info, usbInventory = inventory) }
         }
     }
 
