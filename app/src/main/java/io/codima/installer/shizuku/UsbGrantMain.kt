@@ -69,7 +69,7 @@ object UsbGrantMain {
                     modernGrant,
                     arrayOf<Any?>(device, packageName, uid, true),
                 )
-                println("OK Android 17 persistent USB grant")
+                println("OK")
                 return
             }
 
@@ -103,7 +103,7 @@ object UsbGrantMain {
                 transientOk = true
             }.onFailure { println("ERR transient: ${describe(it)}") }
 
-            println(if (persistentOk || transientOk) "OK Android legacy USB grant" else "FAIL")
+            println(if (persistentOk || transientOk) "OK" else "FAIL")
         } catch (t: Throwable) {
             println("ERR ${describe(t)}")
         }
