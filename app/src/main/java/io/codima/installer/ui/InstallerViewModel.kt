@@ -317,6 +317,17 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(shizukuState = shizukuState) }
     }
 
+    fun onAppResumed() {
+        refreshShizuku()
+        if (ShizukuController.isGranted) {
+            autoShizukuPermissionRequested = false
+            grantConnectedTargetDevices()
+        } else {
+            requestAutoShizukuPermission()
+        }
+        refreshUsbStatus()
+    }
+
     fun requestShizukuPermission() {
         if (!ShizukuController.isAvailable) {
             appendLog("Shizuku is not running; install and start Shizuku first")
