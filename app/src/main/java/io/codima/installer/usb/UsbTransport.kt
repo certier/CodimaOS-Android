@@ -311,6 +311,7 @@ class UsbHostController(
         vid: Int,
         pid: Int,
         serialMatch: String? = null,
+        serialPredicate: ((String) -> Boolean)? = null,
         timeoutMs: Long = 8_000L,
         pollIntervalMs: Long = 100L,
         permissionTimeoutMs: Long = 60_000L,
@@ -339,11 +340,21 @@ class UsbHostController(
                     if (usbManager.deviceList[dev.deviceName] == null) continue
                     throw e
                 }
-                if (serialMatch == null) {
+                if (serialMatch == null && serialPredicate == null) {
                     return session
                 }
-                val serial = session.readLiveSerial()
-                if (serial.contains(serialMatch)) {
+                val serial = try {
+                    session.readLiveSerial()
+                } catch (t: Throwable) {
+                    session.close()
+                    throw CodimaException(
+                        "Could not read the Apple USB serial descriptor while selecting a target: ${t.message}",
+                        t,
+                    )
+                }
+                val matchesSerial = serialMatch == null || serial.contains(serialMatch)
+                val matchesPredicate = serialPredicate?.invoke(serial) ?: true
+                if (matchesSerial && matchesPredicate) {
                     return session
                 }
                 session.close()
