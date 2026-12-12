@@ -55,6 +55,8 @@ class ShatterPayloadTest {
 
         val pwned = "$valid PWND:[SHAtter]"
         assertTrue(ShatterExploit.isPwned(pwned))
+        assertTrue(ShatterExploit.hasForeignPwnedMarker("$valid PWND:[limera1n]"))
+        assertFalse(ShatterExploit.hasForeignPwnedMarker(pwned))
     }
 
     @Test(expected = CodimaException::class)
