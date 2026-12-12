@@ -16,7 +16,7 @@ class UsbGrantCommandTest {
             "/system/bin/app_process " +
                 "-Djava.class.path='/data/app/io.codima.installer/base.apk' " +
                 "/system/bin --nice-name=codima-usbgrant " +
-                "io.codima.installer.shizuku.UsbGrantMain 'AAECAwQ=' 10123",
+                "io.codima.installer.shizuku.UsbGrantMain 'AAECAwQ=' 10123 'io.codima.installer'",
             command,
         )
     }
@@ -33,7 +33,7 @@ class UsbGrantCommandTest {
             "/system/bin/app_process " +
                 "-Djava.class.path='/data/app/it'\\''s here/base.apk' " +
                 "/system/bin --nice-name=codima-usbgrant " +
-                "io.codima.installer.shizuku.UsbGrantMain 'AA==' 2000",
+                "io.codima.installer.shizuku.UsbGrantMain 'AA==' 2000 'io.codima.installer'",
             command,
         )
     }
