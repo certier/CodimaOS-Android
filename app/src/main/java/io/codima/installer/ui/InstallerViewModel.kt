@@ -17,6 +17,7 @@ import io.codima.installer.bundle.BundleLoader
 import io.codima.installer.bundle.CodimaBundle
 import io.codima.installer.shizuku.ShizukuController
 import io.codima.installer.shizuku.ShizukuState
+import io.codima.installer.update.CodimaUpdate
 import io.codima.installer.update.UpdateRepository
 import io.codima.installer.usb.CodimaException
 import io.codima.installer.usb.DeviceInspection
@@ -246,6 +247,9 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
                 maybeAutoInstall()
+            }.onFailure { error ->
+                appendLog("cached bundle could not be restored: ${error.message}")
+                maybeAutoInstall()
             }
         }
     }
@@ -333,22 +337,22 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 val cachedLatest = preferences.getString(KEY_LAST_SHA, null) == update.sha256
                 val bundle = if (cachedLatest && bundleCacheDirHasManifest()) {
                     appendLog("cached bundle already matches the latest release")
-                    BundleLoader.loadFromDirectory(
-                        extractedDir = bundleCacheDir(),
-                        archiveName = update.assetName,
-                        verifyChecksums = !_uiState.value.skipVerify,
-                        log = { appendLog(it) },
-                    )
-                } else {
-                    val archive = UpdateRepository.download(appContext, update) { appendLog(it) }
-                    BundleLoader.loadFromFile(
-                        archive = archive,
-                        destDir = bundleCacheDir(),
-                        verifyChecksums = !_uiState.value.skipVerify,
-                        log = { appendLog(it) },
-                    ).also {
-                        preferences.edit().putString(KEY_LAST_SHA, update.sha256).apply()
+                    runCatching {
+                        BundleLoader.loadFromDirectory(
+                            extractedDir = bundleCacheDir(),
+                            archiveName = update.assetName,
+                            verifyChecksums = !_uiState.value.skipVerify,
+                            log = { appendLog(it) },
+                        )
+                    }.getOrElse { cachedError ->
+                        appendLog(
+                            "cached bundle is unusable (${cachedError.message}); " +
+                                "downloading a fresh copy"
+                        )
+                        downloadAndLoadLatest(update)
                     }
+                } else {
+                    downloadAndLoadLatest(update)
                 }
                 archiveNameFile().writeText(bundle.archiveName)
                 _uiState.update {
@@ -374,6 +378,18 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 // release lookup fails, so keep auto-install armed.
                 maybeAutoInstall()
             }
+        }
+    }
+
+    private suspend fun downloadAndLoadLatest(update: CodimaUpdate): CodimaBundle {
+        val archive = UpdateRepository.download(appContext, update) { appendLog(it) }
+        return BundleLoader.loadFromFile(
+            archive = archive,
+            destDir = bundleCacheDir(),
+            verifyChecksums = !_uiState.value.skipVerify,
+            log = { appendLog(it) },
+        ).also {
+            preferences.edit().putString(KEY_LAST_SHA, update.sha256).apply()
         }
     }
 
