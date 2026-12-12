@@ -196,6 +196,9 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         runCatching { Shizuku.addBinderDeadListener(shizukuBinderDeadListener) }
         appendLog("CodimaOS Android Installer ready (JNI USB reset: ${if (NativeUsb.isLoaded) "active" else "fallback"})")
         refreshShizuku()
+        if (_uiState.value.autoInstallLatest && _uiState.value.shizukuState == ShizukuState.PERMISSION_REQUIRED) {
+            requestShizukuPermission()
+        }
         tryRestoreCachedBundle()
         refreshUsbStatus()
         if (_uiState.value.autoInstallLatest) {

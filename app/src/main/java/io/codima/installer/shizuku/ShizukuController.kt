@@ -5,7 +5,6 @@ import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.os.Parcel
 import android.os.Process
-import android.os.UserHandle
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -76,7 +75,6 @@ object ShizukuController {
             append(UsbGrantMain::class.java.name).append(' ')
             append('\'').append(encoded).append('\'')
             append(' ').append(Process.myUid())
-            append(' ').append(UserHandle.myUserId())
         }
 
         val process = runCatching { startShellProcess(command) }.getOrElse { t ->

@@ -15,7 +15,7 @@ object UsbGrantMain {
     @JvmStatic
     fun main(args: Array<String>) {
         try {
-            if (args.size < 3) {
+            if (args.size < 2) {
                 println("ERR missing arguments")
                 return
             }
@@ -35,7 +35,7 @@ object UsbGrantMain {
             }
 
             val uid = args[1].toInt()
-            val user = UserHandle.of(args[2].toInt())
+            val user = UserHandle.getUserHandleForUid(uid)
 
             val binder = Class.forName("android.os.ServiceManager")
                 .getMethod("getService", String::class.java)

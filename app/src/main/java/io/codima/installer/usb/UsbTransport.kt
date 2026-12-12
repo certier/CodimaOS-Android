@@ -203,8 +203,9 @@ class UsbHostController(
 
     suspend fun requestPermission(device: UsbDevice, timeoutMs: Long = 60_000L): Boolean {
         if (usbManager.hasPermission(device)) return true
-        if (autoGranter != null) {
-            val grantedByShell = runCatching { autoGranter.invoke(device) }.getOrDefault(false)
+        val granter = autoGranter
+        if (granter != null) {
+            val grantedByShell = runCatching { granter.invoke(device) }.getOrDefault(false)
             if (grantedByShell && usbManager.hasPermission(device)) return true
         }
         register()
