@@ -412,10 +412,8 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         if (!state.autoInstallLatest) return
         if (state.isInstalling || state.isDownloadingUpdate || state.isLoadingBundle) return
         if (state.bundle == null) return
-        if (state.shizukuState != ShizukuState.READY) {
-            appendLog("auto-install waiting for Shizuku access")
-            return
-        }
+        // Shizuku is an optional permission-grant helper, not a prerequisite.
+        // UsbHostController falls back to Android's standard USB permission UI.
         if (autoInstallAttempted) return
         viewModelScope.launch(Dispatchers.IO) {
             val info = engine.inspectConnectedAppleTv { appendLog(it) }
