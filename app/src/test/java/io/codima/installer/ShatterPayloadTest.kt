@@ -52,11 +52,15 @@ class ShatterPayloadTest {
         val valid = "CPID:8930 CPRV:20 CPFM:03 SCEP:02 BDID:10 ECID:00001234 SRTG:[iBoot-574.4]"
         ShatterExploit.checkDevice(valid)
         assertFalse(ShatterExploit.isPwned(valid))
+        assertFalse(ShatterExploit.isPwned("$valid NOTPWND:[SHAtter]"))
 
         val pwned = "$valid PWND:[SHAtter]"
         assertTrue(ShatterExploit.isPwned(pwned))
         assertTrue(ShatterExploit.hasForeignPwnedMarker("$valid PWND:[limera1n]"))
         assertFalse(ShatterExploit.hasForeignPwnedMarker(pwned))
+        assertFalse(
+            ShatterExploit.hasForeignPwnedMarker("$valid NOTPWND:[limera1n]")
+        )
     }
 
     @Test

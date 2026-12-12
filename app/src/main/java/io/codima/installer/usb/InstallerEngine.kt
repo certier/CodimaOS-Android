@@ -34,28 +34,50 @@ class InstallerEngine(
     private val shellcodeProvider: () -> ByteArray,
 ) {
     suspend fun inspectConnectedAppleTv(log: (String) -> Unit = {}): DeviceInspection {
-        val dfuDev = usbHost.findDevice(UsbIds.APPLE_VID, UsbIds.DFU_PID)
-        if (dfuDev != null) {
+        val dfuDevices = usbHost.allUsbDevices()
+            .filter { it.vendorId == UsbIds.APPLE_VID && it.productId == UsbIds.DFU_PID }
+            .sortedByDescending { usbHost.hasPermission(it) }
+
+        var permissionNeeded: DeviceInspection? = null
+        var unsupportedDevice: DeviceInspection? = null
+        for (dfuDev in dfuDevices) {
             val hasPerm = usbHost.hasPermission(dfuDev)
             if (!hasPerm) {
-                return DeviceInspection(
-                    stateLabel = "Apple TV in DFU mode (USB permission needed)",
-                    vidPid = "05ac:1227",
-                    serial = null,
-                    isPwned = false,
-                    hasPermission = false,
-                )
+                if (permissionNeeded == null) {
+                    permissionNeeded = DeviceInspection(
+                        stateLabel = "Apple DFU device detected (USB permission needed)",
+                        vidPid = "05ac:1227",
+                        serial = null,
+                        isPwned = false,
+                        hasPermission = false,
+                    )
+                }
+                continue
             }
+
             val serial = runCatching {
                 usbHost.openDevice(dfuDev).use { it.readLiveSerial() }
-            }.getOrNull() ?: ""
+            }.getOrNull().orEmpty()
             val supportedTarget = runCatching {
                 ShatterExploit.checkDevice(serial)
+                ShatterExploit.stableDeviceMatch(serial)
             }.isSuccess
-            val pwned = supportedTarget && ShatterExploit.isPwned(serial)
-            val foreignPwned = supportedTarget && ShatterExploit.hasForeignPwnedMarker(serial)
+            if (!supportedTarget) {
+                if (unsupportedDevice == null) {
+                    unsupportedDevice = DeviceInspection(
+                        stateLabel = "Unsupported DFU hardware (not AppleTV2,1)",
+                        vidPid = "05ac:1227",
+                        serial = serial.ifBlank { null },
+                        isPwned = false,
+                        hasPermission = true,
+                    )
+                }
+                continue
+            }
+
+            val pwned = ShatterExploit.isPwned(serial)
+            val foreignPwned = ShatterExploit.hasForeignPwnedMarker(serial)
             val stateLabel = when {
-                !supportedTarget -> "Unsupported DFU hardware (not AppleTV2,1)"
                 pwned -> "Pwned DFU (ready for openiBoot)"
                 foreignPwned -> "DFU pwned by another exploit (re-enter DFU)"
                 else -> "DFU Mode (unpwned)"
@@ -80,6 +102,9 @@ class InstallerEngine(
                 hasPermission = hasPerm,
             )
         }
+
+        permissionNeeded?.let { return it }
+        unsupportedDevice?.let { return it }
 
         val all = usbHost.allUsbDevices()
         if (all.isNotEmpty()) {
