@@ -197,7 +197,12 @@ class InstallerEngine(
         for (attempt in 1..attempts) {
             if (attempt > 1) {
                 if (usbHost.findDevice(UsbIds.OPENIBOOT_VID, UsbIds.OPENIBOOT_PID) != null) {
-                    break
+                    log("openiBoot appeared during the previous transfer; attaching to its console")
+                    onStep(InstallStep.WAIT_OPENIBOOT)
+                    return DfuTransport.waitForOpeniBoot(
+                        usbHost,
+                        timeoutMs = options.bootTimeoutMs,
+                    )
                 }
                 log("openiBoot did not enumerate; retrying the upload (attempt $attempt/$attempts)")
                 delay(1_500L)
