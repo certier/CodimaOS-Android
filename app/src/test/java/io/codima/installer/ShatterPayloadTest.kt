@@ -55,7 +55,6 @@ class ShatterPayloadTest {
 
         val pwned = "$valid PWND:[SHAtter]"
         assertTrue(ShatterExploit.isPwned(pwned))
-
     }
 
     @Test(expected = CodimaException::class)
