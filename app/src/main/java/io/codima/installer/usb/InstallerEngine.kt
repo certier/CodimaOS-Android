@@ -243,10 +243,44 @@ class InstallerEngine(
                 validationFailure?.let { throw it }
                 lastFailure = t
                 log("openiBoot upload attempt $attempt failed: ${t.message}")
-                if (usbHost.findDevice(UsbIds.OPENIBOOT_VID, UsbIds.OPENIBOOT_PID) == null &&
-                    usbHost.findDevice(UsbIds.APPLE_VID, UsbIds.DFU_PID) == null
-                ) {
-                    throw t
+                val openiBootPresent =
+                    usbHost.findDevice(UsbIds.OPENIBOOT_VID, UsbIds.OPENIBOOT_PID) != null
+                val dfuPresent =
+                    usbHost.findDevice(UsbIds.APPLE_VID, UsbIds.DFU_PID) != null
+                if (!openiBootPresent && !dfuPresent) {
+                    // A successful Apple A4 boot request can make the DFU
+                    // device disappear before Android reports the new OiBC
+                    // device. Do not treat that short USB re-enumeration gap
+                    // as proof that the handoff failed.
+                    log("Apple TV temporarily disappeared after the DFU transfer; waiting for openiBoot to re-enumerate")
+                    onStep(InstallStep.WAIT_OPENIBOOT)
+                    try {
+                        return DfuTransport.waitForOpeniBoot(
+                            usbHost,
+                            timeoutMs = 15_000L,
+                        )
+                    } catch (handoffFailure: Throwable) {
+                        val lateOpeniBoot =
+                            usbHost.findDevice(UsbIds.OPENIBOOT_VID, UsbIds.OPENIBOOT_PID) != null
+                        val dfuReturned =
+                            usbHost.findDevice(UsbIds.APPLE_VID, UsbIds.DFU_PID) != null
+                        if (lateOpeniBoot) {
+                            return DfuTransport.waitForOpeniBoot(
+                                usbHost,
+                                timeoutMs = options.bootTimeoutMs,
+                            )
+                        }
+                        if (!dfuReturned) {
+                            throw CodimaException(
+                                "The Apple TV disappeared after the openiBoot upload error, " +
+                                    "and neither DFU nor the openiBoot console re-enumerated. " +
+                                    "Transfer error: ${t.message ?: t.javaClass.simpleName}. " +
+                                    (handoffFailure.message ?: ""),
+                                handoffFailure,
+                            )
+                        }
+                        log("Apple TV returned to DFU after the handoff wait; a controlled retry is possible")
+                    }
                 }
             }
 
