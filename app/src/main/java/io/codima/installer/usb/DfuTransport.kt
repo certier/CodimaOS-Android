@@ -143,12 +143,29 @@ object DfuTransport {
         runCatching { controlOut(0x21, 1, 0, 0, null, 1000) }
             .onFailure { onProtocolStep?.invoke("DFU finalize request failed (${it.message}); continuing") }
         onProtocolStep?.invoke("DFU download finalized; sending Apple A4 boot request (0x21/8)")
-        runCatching { controlOut(0x21, 8, 0, 0, null, 1000) }
-            .onFailure { onProtocolStep?.invoke("Apple A4 boot request reported ${it.message}; polling for openiBoot") }
-        onProtocolStep?.invoke("Apple A4 boot request sent; clearing DFU state (0x21/4)")
-        runCatching { controlOut(0x21, 4, 0, 0, null, 1000) }
-            .onFailure { onProtocolStep?.invoke("DFU abort request failed (${it.message}); continuing") }
-        onProtocolStep?.invoke("DFU state cleared; waiting for USB re-enumeration")
+        // Match primepwn's proven boot_iboot() behavior: request 0x21/8 is
+        // mandatory. If it STALLs/fails, do not send DFU_ABORT and do not claim
+        // that the boot request was sent; leave the device state untouched so
+        // the caller can report the real failure.
+        try {
+            val result = controlOut(0x21, 8, 0, 0, null, 100)
+            if (result != 0) {
+                throw CodimaException("Apple A4 boot request returned unexpected length $result (expected 0)")
+            }
+        } catch (t: Throwable) {
+            onProtocolStep?.invoke("Apple A4 boot request FAILED: ${t.message}")
+            throw CodimaException(
+                "Apple A4 boot request (0x21/8) failed; openiBoot was not launched. " +
+                    "DFU_ABORT was intentionally not sent.",
+                t,
+            )
+        }
+        onProtocolStep?.invoke("Apple A4 boot request accepted; clearing DFU state (0x21/4)")
+        // primepwn treats CLRSTATUS/DFU_ABORT as best-effort after successful
+        // custom boot request. The boot request itself must never be swallowed.
+        runCatching { controlOut(0x21, 4, 0, 0, null, 100) }
+            .onFailure { onProtocolStep?.invoke("DFU abort request failed (best effort): ${it.message}") }
+        onProtocolStep?.invoke("Boot request accepted; waiting for USB re-enumeration")
     }
 
     private fun sendOpeniBootImage(
