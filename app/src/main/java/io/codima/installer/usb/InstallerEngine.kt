@@ -259,6 +259,8 @@ class InstallerEngine(
                             usbHost,
                             timeoutMs = 15_000L,
                         )
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
                     } catch (handoffFailure: Throwable) {
                         val lateOpeniBoot =
                             usbHost.findDevice(UsbIds.OPENIBOOT_VID, UsbIds.OPENIBOOT_PID) != null
