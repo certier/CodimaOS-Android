@@ -144,7 +144,7 @@ class InstallerEngine(
             log("openiBoot console (0525:1280) is already connected; skipping DFU/SHAtter")
         } else if (options.skipExploit) {
             log("skipping SHAtter exploit (--no-exploit)")
-            targetSerialMatch = DfuTransport.acquireDfu(
+            targetSerialMatch = DfuTransport.acquireAppleTvDfu(
                 usbHost,
                 timeoutMs = options.dfuWaitTimeoutMs,
             ).use { session ->
