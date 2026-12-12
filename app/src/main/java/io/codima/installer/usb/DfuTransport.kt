@@ -132,25 +132,34 @@ object DfuTransport {
             onProgress?.invoke(offset, image.size)
         }
 
-        // Finish the image, invoke SHAtter's custom execution request, then abort.
-        //
-        // The final requests are best effort. primepwn ignores a failed abort and
-        // does not treat a failed custom boot request as an upload failure: the
-        // A4 often STALLs or disconnects at this point because it has already
-        // started executing the uploaded image. Whether openiBoot really started
-        // is decided by the 0525:1280 re-enumeration, not by these return codes.
+        // Match primepwn::boot_iboot() exactly: data DNLOAD blocks, mandatory
+        // zero-length DNLOAD finalization, mandatory Apple A4 custom boot request,
+        // then best-effort DFU_ABORT. A failed finalize or boot request is fatal;
+        // never continue to polling/retry as if the image had been launched.
         onProtocolStep?.invoke("openiBoot image data transferred; finalizing DFU download")
-        runCatching { controlOut(0x21, 1, 0, 0, null, 1000) }
-            .onFailure { onProtocolStep?.invoke("DFU finalize request failed (${it.message}); continuing") }
-        onProtocolStep?.invoke("DFU download finalized; sending Apple A4 boot request (0x21/8)")
-        // Match primepwn's proven boot_iboot() behavior: request 0x21/8 is
-        // mandatory. If it STALLs/fails, do not send DFU_ABORT and do not claim
-        // that the boot request was sent; leave the device state untouched so
-        // the caller can report the real failure.
         try {
-            val result = controlOut(0x21, 8, 0, 0, null, 100)
-            if (result != 0) {
-                throw CodimaException("Apple A4 boot request returned unexpected length $result (expected 0)")
+            val finalizeResult = controlOut(0x21, 1, 0, 0, null, 100)
+            if (finalizeResult != 0) {
+                throw CodimaException(
+                    "DFU finalize returned unexpected length $finalizeResult (expected 0)"
+                )
+            }
+        } catch (t: Throwable) {
+            onProtocolStep?.invoke("DFU finalize FAILED: ${t.message}")
+            throw CodimaException(
+                "openiBoot DFU download finalization (0x21/1, zero length) failed; " +
+                    "the image was not handed off to the A4 boot routine.",
+                t,
+            )
+        }
+
+        onProtocolStep?.invoke("DFU download finalized; sending Apple A4 boot request (0x21/8)")
+        try {
+            val bootResult = controlOut(0x21, 8, 0, 0, null, 100)
+            if (bootResult != 0) {
+                throw CodimaException(
+                    "Apple A4 boot request returned unexpected length $bootResult (expected 0)"
+                )
             }
         } catch (t: Throwable) {
             onProtocolStep?.invoke("Apple A4 boot request FAILED: ${t.message}")
@@ -160,9 +169,9 @@ object DfuTransport {
                 t,
             )
         }
+
         onProtocolStep?.invoke("Apple A4 boot request accepted; clearing DFU state (0x21/4)")
-        // primepwn treats CLRSTATUS/DFU_ABORT as best-effort after successful
-        // custom boot request. The boot request itself must never be swallowed.
+        // primepwn ignores only this final abort result.
         runCatching { controlOut(0x21, 4, 0, 0, null, 100) }
             .onFailure { onProtocolStep?.invoke("DFU abort request failed (best effort): ${it.message}") }
         onProtocolStep?.invoke("Boot request accepted; waiting for USB re-enumeration")
