@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val KEY_AUTO_INSTALL = "auto_install_latest"
 private const val KEY_LAST_SHA = "last_update_sha"
@@ -86,19 +87,26 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     val uiState: StateFlow<InstallerUiState> = _uiState.asStateFlow()
 
     private var activeJob: Job? = null
-    private var autoInstallAttempted = false
+    private val usbOperationGate = AtomicBoolean(false)
+    @Volatile private var autoInstallAttempted = false
+    private var autoShizukuPermissionRequested = false
 
     private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
         refreshShizuku()
+        if (_uiState.value.shizukuState != ShizukuState.PERMISSION_REQUIRED) {
+            autoShizukuPermissionRequested = false
+        }
         maybeAutoInstall()
     }
 
     private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
         refreshShizuku()
+        requestAutoShizukuPermission()
         maybeAutoInstall()
     }
 
     private val shizukuBinderDeadListener = Shizuku.OnBinderDeadListener {
+        autoShizukuPermissionRequested = false
         _uiState.update { it.copy(shizukuState = ShizukuState.UNAVAILABLE) }
     }
 
@@ -196,9 +204,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         runCatching { Shizuku.addBinderDeadListener(shizukuBinderDeadListener) }
         appendLog("CodimaOS Android Installer ready (JNI USB reset: ${if (NativeUsb.isLoaded) "active" else "fallback"})")
         refreshShizuku()
-        if (_uiState.value.autoInstallLatest && _uiState.value.shizukuState == ShizukuState.PERMISSION_REQUIRED) {
-            requestShizukuPermission()
-        }
+        requestAutoShizukuPermission()
         tryRestoreCachedBundle()
         refreshUsbStatus()
         if (_uiState.value.autoInstallLatest) {
@@ -237,12 +243,9 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     it.copy(
                         bundle = bundle,
                         errorMessage = null,
-                        useDisplayBootloader = bundle.hasDisplayBootloader,
                     )
                 }
-                if (!_uiState.value.autoInstallLatest) {
-                    maybeAutoInstall()
-                }
+                maybeAutoInstall()
             }
         }
     }
@@ -289,6 +292,14 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             if (requested) "Shizuku permission requested"
             else "could not request Shizuku permission"
         )
+    }
+
+    private fun requestAutoShizukuPermission() {
+        if (!_uiState.value.autoInstallLatest) return
+        if (_uiState.value.shizukuState != ShizukuState.PERMISSION_REQUIRED) return
+        if (autoShizukuPermissionRequested) return
+        autoShizukuPermissionRequested = true
+        requestShizukuPermission()
     }
 
     fun setAutoInstallLatest(enabled: Boolean) {
@@ -346,7 +357,6 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                         isLoadingBundle = false,
                         isDownloadingUpdate = false,
                         errorMessage = null,
-                        useDisplayBootloader = bundle.hasDisplayBootloader,
                     )
                 }
                 maybeAutoInstall()
@@ -360,6 +370,9 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                         errorMessage = msg,
                     )
                 }
+                // A cached bundle can still be installed when the network or
+                // release lookup fails, so keep auto-install armed.
+                maybeAutoInstall()
             }
         }
     }
@@ -373,7 +386,8 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     private fun maybeAutoInstall() {
         val state = _uiState.value
         if (!state.autoInstallLatest) return
-        if (state.isInstalling || state.isDownloadingUpdate || state.bundle == null) return
+        if (state.isInstalling || state.isDownloadingUpdate || state.isLoadingBundle) return
+        if (state.bundle == null) return
         if (state.shizukuState != ShizukuState.READY) {
             appendLog("auto-install waiting for Shizuku access")
             return
@@ -433,9 +447,9 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                         bundle = bundle,
                         isLoadingBundle = false,
                         errorMessage = null,
-                        useDisplayBootloader = bundle.hasDisplayBootloader,
                     )
                 }
+                maybeAutoInstall()
             } catch (t: Throwable) {
                 val msg = t.message ?: t.javaClass.simpleName
                 appendLog("error loading bundle: $msg")
@@ -462,7 +476,10 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun runPwnOnly() {
-        if (_uiState.value.isInstalling) return
+        if (!usbOperationGate.compareAndSet(false, true)) {
+            appendLog("another USB operation is already running")
+            return
+        }
         _uiState.update {
             it.copy(
                 isInstalling = true,
@@ -473,38 +490,45 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
         activeJob = viewModelScope.launch(Dispatchers.IO) {
-            withWakeLock {
-                try {
-                    val serial = engine.pwnOnly { msg -> appendLog(msg) }
-                    appendLog("pwned serial: $serial")
-                    _uiState.update {
-                        it.copy(
-                            isInstalling = false,
-                            completedSteps = setOf(InstallStep.PWN_DFU),
-                            currentStep = null,
-                        )
+            try {
+                withWakeLock {
+                    try {
+                        val serial = engine.pwnOnly { msg -> appendLog(msg) }
+                        appendLog("pwned serial: $serial")
+                        _uiState.update {
+                            it.copy(
+                                isInstalling = false,
+                                completedSteps = setOf(InstallStep.PWN_DFU),
+                                currentStep = null,
+                            )
+                        }
+                        refreshUsbStatus()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (t: Throwable) {
+                        val msg = t.message ?: t.javaClass.simpleName
+                        appendLog("error: $msg")
+                        _uiState.update {
+                            it.copy(
+                                isInstalling = false,
+                                errorMessage = msg,
+                            )
+                        }
+                        refreshUsbStatus()
                     }
-                    refreshUsbStatus()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (t: Throwable) {
-                    val msg = t.message ?: t.javaClass.simpleName
-                    appendLog("error: $msg")
-                    _uiState.update {
-                        it.copy(
-                            isInstalling = false,
-                            errorMessage = msg,
-                        )
-                    }
-                    refreshUsbStatus()
                 }
+            } finally {
+                usbOperationGate.set(false)
             }
         }
     }
 
     fun startInstall() {
         val currentBundle = _uiState.value.bundle ?: return
-        if (_uiState.value.isInstalling) return
+        if (!usbOperationGate.compareAndSet(false, true)) {
+            appendLog("another USB operation is already running")
+            return
+        }
 
         _uiState.update {
             it.copy(
@@ -524,56 +548,60 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         )
 
         activeJob = viewModelScope.launch(Dispatchers.IO) {
-            withWakeLock {
-                try {
-                    val done = mutableSetOf<InstallStep>()
-                    engine.installAndBoot(
-                        bundle = currentBundle,
-                        options = options,
-                        onStep = { step ->
-                            _uiState.value.currentStep?.let { prev ->
-                                if (prev != step) done.add(prev)
-                            }
-                            _uiState.update {
-                                it.copy(
-                                    currentStep = step,
-                                    completedSteps = done.toSet(),
-                                    transferSent = 0,
-                                    transferTotal = 0,
-                                )
-                            }
-                        },
-                        onProgress = { sent, total ->
-                            _uiState.update {
-                                it.copy(transferSent = sent, transferTotal = total)
-                            }
-                        },
-                        log = { msg -> appendLog(msg) },
-                    )
-                    done.addAll(InstallStep.entries)
-                    _uiState.update {
-                        it.copy(
-                            isInstalling = false,
-                            installSucceeded = true,
-                            currentStep = null,
-                            completedSteps = done.toSet(),
+            try {
+                withWakeLock {
+                    try {
+                        val done = mutableSetOf<InstallStep>()
+                        engine.installAndBoot(
+                            bundle = currentBundle,
+                            options = options,
+                            onStep = { step ->
+                                _uiState.value.currentStep?.let { prev ->
+                                    if (prev != step) done.add(prev)
+                                }
+                                _uiState.update {
+                                    it.copy(
+                                        currentStep = step,
+                                        completedSteps = done.toSet(),
+                                        transferSent = 0,
+                                        transferTotal = 0,
+                                    )
+                                }
+                            },
+                            onProgress = { sent, total ->
+                                _uiState.update {
+                                    it.copy(transferSent = sent, transferTotal = total)
+                                }
+                            },
+                            log = { msg -> appendLog(msg) },
                         )
+                        done.addAll(InstallStep.entries)
+                        _uiState.update {
+                            it.copy(
+                                isInstalling = false,
+                                installSucceeded = true,
+                                currentStep = null,
+                                completedSteps = done.toSet(),
+                            )
+                        }
+                        refreshUsbStatus()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (t: Throwable) {
+                        val msg = t.message ?: t.javaClass.simpleName
+                        appendLog("error: $msg")
+                        _uiState.update {
+                            it.copy(
+                                isInstalling = false,
+                                installSucceeded = false,
+                                errorMessage = msg,
+                            )
+                        }
+                        refreshUsbStatus()
                     }
-                    refreshUsbStatus()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (t: Throwable) {
-                    val msg = t.message ?: t.javaClass.simpleName
-                    appendLog("error: $msg")
-                    _uiState.update {
-                        it.copy(
-                            isInstalling = false,
-                            installSucceeded = false,
-                            errorMessage = msg,
-                        )
-                    }
-                    refreshUsbStatus()
                 }
+            } finally {
+                usbOperationGate.set(false)
             }
         }
     }

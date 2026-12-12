@@ -19,7 +19,7 @@ Standalone Android app (no Termux or Python required) that installs and boots
 - **Native Android USB Host + JNI reset**:
   - Live uncached USB serial descriptor check (`CPID:8930`, `SRTG:[iBoot-574.4]`, `PWND:[SHAtter]`).
   - Full **SHAtter** SecureROM DFU exploit with native `USBDEVFS_RESET` (`ioctl`) support.
-  - **DFU upload** for `openiBoot` (standard or experimental RGBOUT display bootloader).
+  - **DFU upload** for `openiBoot` (verified upstream AppleTV2,1 image by default; the experimental RGBOUT display bootloader is opt-in).
   - **OiBC** bulk transfer (`0525:1280`) to stream `codima-zimage-dtb` and boot CodimaOS.
 - **SHA-256 verification** against `manifest.json` (with an optional skip toggle for custom bundles).
 - **Live progress & diagnostics**: Step-by-step boot progress, USB Doctor, Pwn-Only mode, and copyable logs.
