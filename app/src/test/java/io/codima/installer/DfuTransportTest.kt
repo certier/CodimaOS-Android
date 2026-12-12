@@ -62,21 +62,33 @@ class DfuTransportTest {
         })
     }
 
-    @Test
-    fun openiBootContinuesWhenFinalRequestsStall() {
-        var dataChunks = 0
-        val image = ByteArray(4) { it.toByte() }
-
-        DfuTransport.uploadOpeniBootProtocol(image, controlOut = { _, request, _, _, data, _ ->
-            when {
-                request == 1 && data == null -> throw CodimaException("final DNLOAD STALL")
-                request == 8 -> throw CodimaException("boot request STALL")
-                request == 4 -> throw CodimaException("DFU abort STALL")
-            }
-            dataChunks++
+    @Test(expected = CodimaException::class)
+    fun openiBootStopsWhenFinalDnloadStalls() {
+        DfuTransport.uploadOpeniBootProtocol(ByteArray(4), controlOut = { _, request, _, _, data, _ ->
+            if (request == 1 && data == null) throw CodimaException("final DNLOAD STALL")
             data?.size ?: 0
         })
+    }
 
-        assertEquals(1, dataChunks)
+    @Test(expected = CodimaException::class)
+    fun openiBootDoesNotAbortWhenA4BootRequestStalls() {
+        val requests = mutableListOf<Int>()
+        DfuTransport.uploadOpeniBootProtocol(ByteArray(4), controlOut = { _, request, _, _, data, _ ->
+            requests += request
+            if (request == 8) throw CodimaException("boot request STALL")
+            data?.size ?: 0
+        })
+        assertEquals(listOf(1, 1, 8), requests)
+    }
+
+    @Test
+    fun openiBootIgnoresOnlyBestEffortAbortFailure() {
+        val requests = mutableListOf<Int>()
+        DfuTransport.uploadOpeniBootProtocol(ByteArray(4), controlOut = { _, request, _, _, data, _ ->
+            requests += request
+            if (request == 4) throw CodimaException("DFU abort STALL")
+            data?.size ?: 0
+        })
+        assertEquals(listOf(1, 1, 8, 4), requests)
     }
 }
