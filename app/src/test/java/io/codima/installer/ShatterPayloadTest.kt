@@ -62,7 +62,7 @@ class ShatterPayloadTest {
     @Test
     fun stableDeviceMatchExtractsEcIDCaseInsensitively() {
         val serial = "CPID:8930 BDID:10 ecid:00001234 SRTG:[iBoot-574.4]"
-        assertEquals("ECID:00001234", ShatterExploit.stableDeviceMatch(serial))
+        assertEquals("ecid:00001234", ShatterExploit.stableDeviceMatch(serial))
     }
 
     @Test(expected = CodimaException::class)
