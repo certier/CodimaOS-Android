@@ -269,21 +269,30 @@ class InstallerEngine(
             } catch (t: Throwable) {
                 lastFailure = t
                 log(t.message ?: "openiBoot did not enumerate")
+                // The A4 boot request was accepted. Re-sending the same image
+                // while the device remains in DFU is not a meaningful retry:
+                // it repeats the handoff without changing the device state.
+                // Give a short grace period for a delayed USB re-enumeration,
+                // then stop with the original handoff diagnostics.
+                try {
+                    return DfuTransport.waitForOpeniBoot(usbHost, timeoutMs = 10_000L)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (late: Throwable) {
+                    lastFailure = late
+                }
+                throw CodimaException(
+                    "The Apple A4 boot request was accepted, but openiBoot did not " +
+                        "enumerate as 0525:1280. The Apple TV is still in DFU; " +
+                        "the installer stopped instead of blindly uploading the same image again. " +
+                        (lastFailure?.message ?: ""),
+                    lastFailure,
+                )
             }
         }
 
-        // A late enumeration can still land after the last wait timed out.
-        onStep(InstallStep.WAIT_OPENIBOOT)
-        try {
-            return DfuTransport.waitForOpeniBoot(usbHost, timeoutMs = 15_000L)
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (t: Throwable) {
-            lastFailure = t
-        }
-
         throw CodimaException(
-            "openiBoot did not start after two upload attempts. " +
+            "openiBoot upload failed before a successful boot handoff after $attempts attempts. " +
                 (lastFailure?.message ?: "The Apple TV stayed in DFU mode."),
             lastFailure,
         )
