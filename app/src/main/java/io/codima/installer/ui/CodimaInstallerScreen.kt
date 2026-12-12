@@ -53,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalView
@@ -66,10 +67,10 @@ import io.codima.installer.shizuku.ShizukuState
 import io.codima.installer.usb.InstallStep
 import io.codima.installer.usb.InstallerEngine
 
-private val BgDark = Color(0xFF0B0E14)
-private val CardDark = Color(0xFF131924)
-private val CardBorder = Color(0xFF222D40)
-private val AccentBlue = Color(0xFF38BDF8)
+private val BgDark = Color(0xFF080D18)
+private val CardDark = Color(0xFF111B2B)
+private val CardBorder = Color(0xFF24344B)
+private val AccentBlue = Color(0xFF62D5FF)
 private val AccentGreen = Color(0xFF22C55E)
 private val AccentAmber = Color(0xFFF59E0B)
 private val AccentRed = Color(0xFFEF4444)
@@ -122,12 +123,12 @@ fun CodimaInstallerScreen(
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(
-                                "CodimaOS Installer",
+                                "CODIMAOS",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 18.sp,
                             )
                             Text(
-                                "Apple TV 2 (AppleTV2,1 / S5L8930) via USB OTG",
+                                "MOBILE INSTALLER  •  APPLE TV 2,1",
                                 color = TextMuted,
                                 fontSize = 11.sp,
                             )
@@ -150,8 +151,10 @@ fun CodimaInstallerScreen(
                 .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 1. Bundle Card
-            SectionCard(title = "1. CodimaOS Bundle (.tar.xz / .tar.gz / .zip)") {
+            InstallerHero(state = state)
+
+            // CodimaOS image
+            SectionCard(title = "CODIMAOS IMAGE") {
                 val bundle = state.bundle
                 if (bundle == null) {
                     Text(
@@ -229,8 +232,8 @@ fun CodimaInstallerScreen(
                 }
             }
 
-            // 2. USB Device Card
-            SectionCard(title = "2. Apple TV 2 USB OTG Connection") {
+            // Apple TV connection
+            SectionCard(title = "APPLE TV CONNECTION") {
                 val info = state.deviceInspection
                 val statusColor = when {
                     info.vidPid == null -> TextMuted
@@ -352,7 +355,7 @@ fun CodimaInstallerScreen(
             }
 
             // USB inventory includes every host-mode device, not just Apple TV.
-            SectionCard(title = "Connected USB Devices (${state.usbInventory.size})") {
+            SectionCard(title = "USB DIAGNOSTICS  •  ${state.usbInventory.size} DEVICES") {
                 if (state.usbInventory.isEmpty()) {
                     Text("No USB host devices detected. Connect a device through OTG and refresh.", color = TextMuted, fontSize = 12.sp)
                 } else {
@@ -374,8 +377,8 @@ fun CodimaInstallerScreen(
                 )
             }
 
-            // 3. Options Card
-            SectionCard(title = "3. Boot Options") {
+            // Advanced boot options
+            SectionCard(title = "ADVANCED OPTIONS") {
                 ToggleRow(
                     title = "Experimental RGBOUT Display Bootloader",
                     subtitle = "Use only if HDMI stays black with the standard bootloader",
@@ -446,7 +449,7 @@ fun CodimaInstallerScreen(
             }
 
             if (state.isInstalling || state.installSucceeded || state.errorMessage != null) {
-                SectionCard(title = "Install Progress") {
+                SectionCard(title = "INSTALLATION PROGRESS") {
                     InstallStep.entries.forEach { step ->
                         val isDone = step in state.completedSteps
                         val isCurrent = step == state.currentStep && state.isInstalling
@@ -535,7 +538,7 @@ fun CodimaInstallerScreen(
 
             // 5. Console Log Card
             SectionCard(
-                title = "Installer Log",
+                title = "LIVE CONSOLE",
                 trailing = {
                     Row {
                         IconButton(
@@ -608,6 +611,107 @@ fun CodimaInstallerScreen(
 }
 
 @Composable
+private fun InstallerHero(state: InstallerUiState) {
+    val info = state.deviceInspection
+    val connected = info.vidPid != null
+    val headline = when {
+        state.installSucceeded -> "CodimaOS is ready to boot"
+        state.isInstalling -> "Preparing your Apple TV"
+        connected -> "Your Apple TV is connected"
+        else -> "A new life for Apple TV 2"
+    }
+    val detail = when {
+        state.installSucceeded -> "Keep the USB connection attached for this tethered boot."
+        state.isInstalling -> "Keep the phone connected. CodimaOS is being transferred."
+        connected -> info.stateLabel
+        else -> "Install CodimaOS from your Android phone. No computer required."
+    }
+    val status = when {
+        state.installSucceeded -> "BOOT COMMAND SENT"
+        state.isInstalling -> "INSTALLATION IN PROGRESS"
+        connected -> "DEVICE DETECTED"
+        else -> "WAITING FOR APPLE TV"
+    }
+    val statusColor = when {
+        state.installSucceeded -> AccentGreen
+        state.isInstalling -> AccentBlue
+        connected -> AccentGreen
+        else -> AccentAmber
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF172D49), Color(0xFF101B30), Color(0xFF17152F)),
+                ),
+            )
+            .border(1.dp, Color(0xFF35516F), RoundedCornerShape(28.dp))
+            .padding(22.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(statusColor),
+            )
+            Spacer(Modifier.width(9.dp))
+            Text(
+                status,
+                color = statusColor,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.4.sp,
+            )
+            Spacer(Modifier.weight(1f))
+            Icon(Icons.Default.Tv, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(30.dp))
+        }
+        Spacer(Modifier.height(26.dp))
+        Text(
+            headline,
+            color = Color.White,
+            fontSize = 27.sp,
+            lineHeight = 32.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            detail,
+            color = Color(0xFFB8C8DB),
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+        )
+        Spacer(Modifier.height(22.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            HeroMetric("TARGET", "AppleTV2,1")
+            HeroMetric("CHIP", "S5L8930")
+            HeroMetric("METHOD", "USB OTG")
+        }
+    }
+}
+
+@Composable
+private fun HeroMetric(label: String, value: String) {
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0x332D4C70))
+            .padding(horizontal = 10.dp, vertical = 11.dp),
+    ) {
+        Text(label, color = Color(0xFF8DA9C7), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        Spacer(Modifier.height(4.dp))
+        Text(value, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
 private fun SectionCard(
     title: String,
     trailing: (@Composable () -> Unit)? = null,
@@ -615,12 +719,12 @@ private fun SectionCard(
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = CardDark),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(22.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, CardBorder, RoundedCornerShape(14.dp)),
+            .border(1.dp, CardBorder, RoundedCornerShape(22.dp)),
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(18.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
