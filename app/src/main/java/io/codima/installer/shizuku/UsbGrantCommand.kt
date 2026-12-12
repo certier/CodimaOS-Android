@@ -9,11 +9,17 @@ object UsbGrantCommand {
     const val MAIN_CLASS = "io.codima.installer.shizuku.UsbGrantMain"
     const val PROCESS_NAME = "codima-usbgrant"
 
-    fun build(apkPath: String, encodedDevice: String, uid: Int): String {
+    fun build(
+        apkPath: String,
+        encodedDevice: String,
+        uid: Int,
+        packageName: String = "io.codima.installer",
+    ): String {
+        require(packageName.isNotBlank()) { "packageName must not be blank" }
         return "/system/bin/app_process " +
             "-Djava.class.path=${quote(apkPath)} " +
             "/system/bin --nice-name=$PROCESS_NAME " +
-            "$MAIN_CLASS ${quote(encodedDevice)} $uid"
+            "$MAIN_CLASS ${quote(encodedDevice)} $uid ${quote(packageName)}"
     }
 
     private fun quote(value: String): String {
