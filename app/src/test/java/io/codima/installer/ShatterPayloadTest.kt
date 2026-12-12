@@ -55,6 +55,10 @@ class ShatterPayloadTest {
 
         val pwned = "$valid PWND:[SHAtter]"
         assertTrue(ShatterExploit.isPwned(pwned))
+
+        ShatterExploit.checkDevice(
+            "CPID:8930 CPRV:20 SCEP:02 BDID:10 ECID:00001234 SRTG:[iBoot-574.5]"
+        )
     }
 
     @Test(expected = CodimaException::class)

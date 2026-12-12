@@ -26,8 +26,8 @@ enum class ShizukuState {
 object ShizukuController {
     const val PERMISSION_REQUEST_CODE = 1001
 
-    private const val GRANT_ATTEMPTS = 3
-    private const val GRANT_TIMEOUT_MS = 12_000L
+    private const val GRANT_ATTEMPTS = 2
+    private const val GRANT_TIMEOUT_MS = 8_000L
     private const val USB_INTERFACE = "android.hardware.usb.IUsbManager"
 
     private val grantMutex = Mutex()
