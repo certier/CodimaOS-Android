@@ -212,24 +212,35 @@ object ShizukuController {
                 }
             }
 
-            // Android 17 AIDL: grantDevicePermission(device, packageName, uid, persistent).
-            val modernGranted = runCatching {
-                transact("grantDevicePermission") { data ->
-                    data.writeInt(1)
-                    device.writeToParcel(data, 0)
-                    data.writeString(packageName)
-                    data.writeInt(uid)
-                    data.writeInt(1)
-                }
-            }.onFailure { t ->
-                log("in-process modern USB grant unavailable: ${describe(t)}")
-            }.getOrDefault(false)
+            // The transaction name is unchanged across Android 16/17, but
+            // its parcel layout changed. Detect the actual interface signature
+            // before writing Binder data; trying the modern layout against an
+            // old service can be misinterpreted as a legacy UID argument.
+            val modernApi = runCatching {
+                Class.forName(USB_INTERFACE).getMethod(
+                    "grantDevicePermission",
+                    UsbDevice::class.java,
+                    String::class.java,
+                    Int::class.javaPrimitiveType!!,
+                    Boolean::class.javaPrimitiveType!!,
+                )
+            }.isSuccess
 
-            if (modernGranted) {
-                true
+            if (modernApi) {
+                runCatching {
+                    transact("grantDevicePermission") { data ->
+                        data.writeInt(1)
+                        device.writeToParcel(data, 0)
+                        data.writeString(packageName)
+                        data.writeInt(uid)
+                        data.writeInt(1)
+                    }
+                }.onFailure { t ->
+                    log("in-process Android 17 USB grant failed: ${describe(t)}")
+                }.getOrDefault(false)
             } else {
                 // Android 16 and earlier use separate persistent and transient
-                // methods. A missing transaction on one API generation is normal.
+                // methods, with the legacy four-argument persistent parcel shape.
                 val persistentGranted = runCatching {
                     transact("setDevicePersistentPermission") { data ->
                         data.writeInt(1)
