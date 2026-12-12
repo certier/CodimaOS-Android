@@ -212,8 +212,11 @@ object ShizukuController {
 
             try {
                 transact("setDevicePersistentPermission") { data ->
+                    // AIDL writes a presence int before each parcelable.
+                    data.writeInt(1)
                     device.writeToParcel(data, 0)
                     data.writeInt(uid)
+                    data.writeInt(1)
                     user.writeToParcel(data, 0)
                     data.writeInt(1)
                 }
@@ -221,6 +224,7 @@ object ShizukuController {
                 log("in-process persistent USB grant failed: ${describe(t)}")
                 try {
                     transact("grantDevicePermission") { data ->
+                        data.writeInt(1)
                         device.writeToParcel(data, 0)
                         data.writeInt(uid)
                     }
