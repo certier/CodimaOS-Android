@@ -97,8 +97,12 @@ class InstallerEngine(
 
     suspend fun pwnOnly(log: (String) -> Unit): String {
         val shellcode = shellcodeProvider()
-        ShatterExploit.exploit(usbHost, shellcode, log = log)
-        return DfuTransport.acquireDfu(usbHost, timeoutMs = 10_000L).use { session ->
+        val result = ShatterExploit.exploit(usbHost, shellcode, log = log)
+        return DfuTransport.acquireDfu(
+            usbHost,
+            timeoutMs = 10_000L,
+            serialMatch = result.serialMatch,
+        ).use { session ->
             session.readLiveSerial()
         }
     }
@@ -135,19 +139,31 @@ class InstallerEngine(
         // Check if openiBoot is already running; if so, skip straight to kernel push.
         val alreadyOpeniBoot =
             usbHost.findDevice(UsbIds.OPENIBOOT_VID, UsbIds.OPENIBOOT_PID) != null
+        var targetSerialMatch: String? = null
         if (alreadyOpeniBoot) {
             log("openiBoot console (0525:1280) is already connected; skipping DFU/SHAtter")
         } else if (options.skipExploit) {
             log("skipping SHAtter exploit (--no-exploit)")
+            targetSerialMatch = DfuTransport.acquireDfu(
+                usbHost,
+                timeoutMs = options.dfuWaitTimeoutMs,
+            ).use { session ->
+                val serial = session.readLiveSerial()
+                ShatterExploit.checkDevice(serial)
+                ShatterExploit.stableDeviceMatch(serial)
+            }
+            log("selected DFU target by ECID: $targetSerialMatch")
         } else {
             onStep(InstallStep.PWN_DFU)
             log("waiting up to ${options.dfuWaitTimeoutMs / 1000}s for Apple TV in DFU mode")
-            ShatterExploit.exploit(
+            val result = ShatterExploit.exploit(
                 usbHost = usbHost,
                 shellcode = shellcodeProvider(),
                 waitTimeoutMs = options.dfuWaitTimeoutMs,
                 log = log,
             )
+            targetSerialMatch = result.serialMatch
+            log("SHAtter target locked to $targetSerialMatch")
         }
 
         val oibSession = if (alreadyOpeniBoot) {
@@ -157,6 +173,8 @@ class InstallerEngine(
             uploadOpeniBootWithRetries(
                 loaderName = loaderFile.name,
                 bootloaderBytes = bootloaderBytes,
+                serialMatch = targetSerialMatch
+                    ?: throw CodimaException("No Apple TV ECID was selected for the DFU upload"),
                 options = options,
                 onStep = onStep,
                 onProgress = onProgress,
@@ -196,6 +214,7 @@ class InstallerEngine(
     private suspend fun uploadOpeniBootWithRetries(
         loaderName: String,
         bootloaderBytes: ByteArray,
+        serialMatch: String,
         options: InstallOptions,
         onStep: (InstallStep) -> Unit,
         onProgress: (sent: Int, total: Int) -> Unit,
@@ -222,7 +241,11 @@ class InstallerEngine(
             var validationFailure: Throwable? = null
             var uploadCompleted = false
             try {
-                DfuTransport.acquireDfu(usbHost, timeoutMs = 15_000L).use { session ->
+                DfuTransport.acquireDfu(
+                    usbHost,
+                    timeoutMs = 15_000L,
+                    serialMatch = serialMatch,
+                ).use { session ->
                     val serial = session.readLiveSerial()
                     // Never send an openiBoot image to an arbitrary DFU device.
                     // Validate CPID + SecureROM version even when SHAtter was
