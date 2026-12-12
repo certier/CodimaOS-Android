@@ -58,6 +58,20 @@ class ShatterPayloadTest {
     }
 
     @Test(expected = CodimaException::class)
+    fun rejectsDifferentA4BoardId() {
+        ShatterExploit.checkDevice(
+            "CPID:8930 CPRV:20 SCEP:02 BDID:00 ECID:00001234 SRTG:[iBoot-574.4]"
+        )
+    }
+
+    @Test(expected = CodimaException::class)
+    fun rejectsCpidPrefixCollision() {
+        ShatterExploit.checkDevice(
+            "CPID:89300 CPRV:20 SCEP:02 BDID:10 ECID:00001234 SRTG:[iBoot-574.4]"
+        )
+    }
+
+    @Test(expected = CodimaException::class)
     fun rejectsUnsupportedIbootRevision() {
         ShatterExploit.checkDevice(
             "CPID:8930 CPRV:20 SCEP:02 BDID:10 ECID:00001234 SRTG:[iBoot-574.5]"
