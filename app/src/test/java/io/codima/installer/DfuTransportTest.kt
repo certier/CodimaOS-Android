@@ -81,6 +81,42 @@ class DfuTransportTest {
         assertEquals(listOf(1, 1, 8), requests)
     }
 
+
+    @Test
+    fun shatterCounterResetUsesRequiredClassAbortRequest() {
+        data class Transfer(
+            val requestType: Int,
+            val request: Int,
+            val value: Int,
+            val index: Int,
+            val length: Int,
+            val timeoutMs: Int,
+        )
+        val calls = mutableListOf<Transfer>()
+
+        DfuTransport.resetCountersProtocol { type, request, value, index, data, timeout ->
+            calls += Transfer(type, request, value, index, data?.size ?: 0, timeout)
+            0
+        }
+
+        assertEquals(
+            listOf(Transfer(0x21, 4, 0, 0, 0, 1000)),
+            calls,
+        )
+    }
+
+    @Test(expected = CodimaException::class)
+    fun shatterStopsWhenCounterResetStalls() {
+        DfuTransport.resetCountersProtocol { _, _, _, _, _, _ ->
+            throw CodimaException("DFU_ABORT STALL")
+        }
+    }
+
+    @Test(expected = CodimaException::class)
+    fun shatterRejectsUnexpectedCounterResetLength() {
+        DfuTransport.resetCountersProtocol { _, _, _, _, _, _ -> 1 }
+    }
+
     @Test
     fun openiBootIgnoresOnlyBestEffortAbortFailure() {
         val requests = mutableListOf<Int>()
