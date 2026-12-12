@@ -295,9 +295,9 @@ fun CodimaInstallerScreen(
                         )
                         Text(
                             when (state.shizukuState) {
-                                ShizukuState.READY -> "USB grants run as shell (uid 2000), no system prompt"
-                                ShizukuState.PERMISSION_REQUIRED -> "Shizuku is running - allow API permission"
-                                ShizukuState.UNAVAILABLE -> "Not running - start Shizuku via Wireless debugging for no-prompt USB"
+                                ShizukuState.READY -> "Silent USB grants + shell diagnostics enabled"
+                                ShizukuState.PERMISSION_REQUIRED -> "One-time approval required in Shizuku; then USB prompts are suppressed"
+                                ShizukuState.UNAVAILABLE -> "Start Shizuku via Wireless debugging to avoid per-device USB prompts"
                             },
                             color = TextMuted,
                             fontSize = 11.sp,
@@ -351,6 +351,29 @@ fun CodimaInstallerScreen(
                 }
             }
 
+            // USB inventory includes every host-mode device, not just Apple TV.
+            SectionCard(title = "Connected USB Devices (${state.usbInventory.size})") {
+                if (state.usbInventory.isEmpty()) {
+                    Text("No USB host devices detected. Connect a device through OTG and refresh.", color = TextMuted, fontSize = 12.sp)
+                } else {
+                    state.usbInventory.forEachIndexed { index, entry ->
+                        if (index > 0) HorizontalDivider(color = CardBorder, modifier = Modifier.padding(vertical = 5.dp))
+                        Text(
+                            entry,
+                            color = if (entry.contains("05AC:1227") || entry.contains("0525:1280")) AccentBlue else TextMuted,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "USB inventory comes from Android USB Host. USB Doctor also reads dumpsys usb through Shizuku shell when authorized.",
+                    color = TextMuted,
+                    fontSize = 10.sp,
+                )
+            }
+
             // 3. Options Card
             SectionCard(title = "3. Boot Options") {
                 ToggleRow(
@@ -363,7 +386,7 @@ fun CodimaInstallerScreen(
                 HorizontalDivider(color = CardBorder, modifier = Modifier.padding(vertical = 6.dp))
                 ToggleRow(
                     title = "Auto-install Latest Release",
-                    subtitle = "Downloads the newest CodimaOS on launch and starts when the Apple TV appears (requires Shizuku)",
+                    subtitle = "Downloads the newest CodimaOS on launch and starts when the Apple TV appears; Shizuku enables silent USB access",
                     checked = state.autoInstallLatest,
                     enabled = !state.isInstalling,
                     onCheckedChange = onToggleAutoInstall,
