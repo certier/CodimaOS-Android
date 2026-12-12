@@ -689,18 +689,17 @@ private fun InstallerHero(state: InstallerUiState) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            HeroMetric("TARGET", "AppleTV2,1")
-            HeroMetric("CHIP", "S5L8930")
-            HeroMetric("METHOD", "USB OTG")
+            HeroMetric("TARGET", "AppleTV2,1", Modifier.weight(1f))
+            HeroMetric("CHIP", "S5L8930", Modifier.weight(1f))
+            HeroMetric("METHOD", "USB OTG", Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun HeroMetric(label: String, value: String) {
+private fun HeroMetric(label: String, value: String, modifier: Modifier = Modifier) {
     Column(
-        modifier = Modifier
-            .weight(1f)
+        modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .background(Color(0x332D4C70))
             .padding(horizontal = 10.dp, vertical = 11.dp),
