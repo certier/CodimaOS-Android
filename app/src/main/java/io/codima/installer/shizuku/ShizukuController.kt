@@ -72,6 +72,7 @@ object ShizukuController {
                 apkPath = context.applicationInfo.sourceDir,
                 encodedDevice = encoded,
                 uid = Process.myUid(),
+                packageName = context.packageName,
             )
 
             repeat(GRANT_ATTEMPTS) { attempt ->
@@ -89,7 +90,7 @@ object ShizukuController {
                 }
             }
 
-            if (grantUsbPermissionInProcess(device, log)) {
+            if (grantUsbPermissionInProcess(device, context.packageName, log)) {
                 log("USB permission granted through the Shizuku binder")
                 return@withLock true
             }
@@ -177,6 +178,7 @@ object ShizukuController {
      */
     private fun grantUsbPermissionInProcess(
         device: UsbDevice,
+        packageName: String,
         log: (String) -> Unit,
     ): Boolean {
         return runCatching {
@@ -210,35 +212,59 @@ object ShizukuController {
                 }
             }
 
-            val persistentGranted = runCatching {
-                transact("setDevicePersistentPermission") { data ->
-                    // AIDL writes a presence int before each parcelable.
-                    data.writeInt(1)
-                    device.writeToParcel(data, 0)
-                    data.writeInt(uid)
-                    data.writeInt(1)
-                    user.writeToParcel(data, 0)
-                    data.writeInt(1)
-                }
-            }.onFailure { t ->
-                log("in-process persistent USB grant failed: ${describe(t)}")
-            }.getOrDefault(false)
+            // The transaction name is unchanged across Android 16/17, but
+            // its parcel layout changed. Detect the actual interface signature
+            // before writing Binder data; trying the modern layout against an
+            // old service can be misinterpreted as a legacy UID argument.
+            val modernApi = runCatching {
+                Class.forName(USB_INTERFACE).getMethod(
+                    "grantDevicePermission",
+                    UsbDevice::class.java,
+                    String::class.java,
+                    Int::class.javaPrimitiveType!!,
+                    Boolean::class.javaPrimitiveType!!,
+                )
+            }.isSuccess
 
-            if (persistentGranted) {
-                true
-            } else {
-                // A Binder transaction can return false without throwing
-                // (for example, when a transaction code is unavailable).
-                // Always try the transient grant in that case as well.
+            if (modernApi) {
                 runCatching {
+                    transact("grantDevicePermission") { data ->
+                        data.writeInt(1)
+                        device.writeToParcel(data, 0)
+                        data.writeString(packageName)
+                        data.writeInt(uid)
+                        data.writeInt(1)
+                    }
+                }.onFailure { t ->
+                    log("in-process Android 17 USB grant failed: ${describe(t)}")
+                }.getOrDefault(false)
+            } else {
+                // Android 16 and earlier use separate persistent and transient
+                // methods, with the legacy four-argument persistent parcel shape.
+                val persistentGranted = runCatching {
+                    transact("setDevicePersistentPermission") { data ->
+                        data.writeInt(1)
+                        device.writeToParcel(data, 0)
+                        data.writeInt(uid)
+                        data.writeInt(1)
+                        user.writeToParcel(data, 0)
+                        data.writeInt(1)
+                    }
+                }.onFailure { t ->
+                    log("in-process persistent USB grant unavailable: ${describe(t)}")
+                }.getOrDefault(false)
+
+                val transientGranted = runCatching {
                     transact("grantDevicePermission") { data ->
                         data.writeInt(1)
                         device.writeToParcel(data, 0)
                         data.writeInt(uid)
                     }
                 }.onFailure { t ->
-                    log("in-process transient USB grant failed: ${describe(t)}")
+                    log("in-process legacy USB grant unavailable: ${describe(t)}")
                 }.getOrDefault(false)
+
+                persistentGranted || transientGranted
             }
         }.onFailure { t ->
             log("in-process USB grant failed: ${describe(t)}")

@@ -26,8 +26,8 @@ object UsbGrantMain {
         try {
             exemptHiddenApis()
 
-            if (args.size < 2) {
-                println("ERR missing arguments")
+            if (args.size < 3) {
+                println("ERR missing device, uid, or package name")
                 return
             }
 
@@ -37,6 +37,8 @@ object UsbGrantMain {
                 println("ERR invalid uid ${args[1]}")
                 return
             }
+            val packageName = args[2].takeIf { it.isNotBlank() }
+                ?: error("package name is blank")
             val user = UserHandle.getUserHandleForUid(uid)
 
             val binder = Class.forName("android.os.ServiceManager")
@@ -47,11 +49,36 @@ object UsbGrantMain {
                 .getMethod("asInterface", IBinder::class.java)
                 .invoke(null, binder)
                 ?: error("IUsbManager unavailable")
+            // Android 17 changed grantDevicePermission from
+            // (UsbDevice, uid) to (UsbDevice, packageName, uid, isPersistent).
+            // Resolve the method on the IUsbManager interface so this works
+            // across both AIDL generations without relying on Stub$Proxy access.
+            val modernGrant = findMethod(
+                manager,
+                "grantDevicePermission",
+                arrayOf<Class<*>>(
+                    UsbDevice::class.java,
+                    String::class.java,
+                    Int::class.javaPrimitiveType!!,
+                    Boolean::class.javaPrimitiveType!!,
+                ),
+            )
+            if (modernGrant != null) {
+                invokeMethod(
+                    manager,
+                    modernGrant,
+                    arrayOf<Any?>(device, packageName, uid, true),
+                )
+                println("OK")
+                return
+            }
 
+            // Android 16 and earlier expose the older persistent and transient
+            // grant methods. Try both, preserving persistence when available.
             var persistentOk = false
             var transientOk = false
 
-            try {
+            runCatching {
                 invokeGrant(
                     manager,
                     "setDevicePersistentPermission",
@@ -64,11 +91,9 @@ object UsbGrantMain {
                     arrayOf<Any?>(device, uid, user, true),
                 )
                 persistentOk = true
-            } catch (t: Throwable) {
-                println("ERR persistent: ${describe(t)}")
-            }
+            }.onFailure { println("ERR persistent: ${describe(it)}") }
 
-            try {
+            runCatching {
                 invokeGrant(
                     manager,
                     "grantDevicePermission",
@@ -76,9 +101,7 @@ object UsbGrantMain {
                     arrayOf<Any?>(device, uid),
                 )
                 transientOk = true
-            } catch (t: Throwable) {
-                println("ERR transient: ${describe(t)}")
-            }
+            }.onFailure { println("ERR transient: ${describe(it)}") }
 
             println(if (persistentOk || transientOk) "OK" else "FAIL")
         } catch (t: Throwable) {
@@ -110,6 +133,11 @@ object UsbGrantMain {
         arguments: Array<Any?>,
     ) {
         val method = findMethod(manager, name, parameterTypes)
+            ?: error("IUsbManager.$name with the requested signature is unavailable")
+        invokeMethod(manager, method, arguments)
+    }
+
+    private fun invokeMethod(manager: Any, method: Method, arguments: Array<Any?>) {
         try {
             method.invoke(manager, *arguments)
         } catch (e: InvocationTargetException) {
@@ -121,17 +149,17 @@ object UsbGrantMain {
         manager: Any,
         name: String,
         parameterTypes: Array<Class<*>>,
-    ): Method {
+    ): Method? {
         val interfaceMethod = runCatching {
             Class.forName(USB_INTERFACE).getMethod(name, *parameterTypes)
         }.getOrNull()
-        if (interfaceMethod != null) {
-            return interfaceMethod
-        }
+        if (interfaceMethod != null) return interfaceMethod
 
-        val method = manager.javaClass.getMethod(name, *parameterTypes)
-        method.isAccessible = true
-        return method
+        return runCatching {
+            manager.javaClass.getMethod(name, *parameterTypes).apply {
+                isAccessible = true
+            }
+        }.getOrNull()
     }
 
     private fun describe(t: Throwable): String {
