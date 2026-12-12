@@ -210,7 +210,7 @@ object ShizukuController {
                 }
             }
 
-            try {
+            val persistentGranted = runCatching {
                 transact("setDevicePersistentPermission") { data ->
                     // AIDL writes a presence int before each parcelable.
                     data.writeInt(1)
@@ -220,18 +220,25 @@ object ShizukuController {
                     user.writeToParcel(data, 0)
                     data.writeInt(1)
                 }
-            } catch (t: Throwable) {
+            }.onFailure { t ->
                 log("in-process persistent USB grant failed: ${describe(t)}")
-                try {
+            }.getOrDefault(false)
+
+            if (persistentGranted) {
+                true
+            } else {
+                // A Binder transaction can return false without throwing
+                // (for example, when a transaction code is unavailable).
+                // Always try the transient grant in that case as well.
+                runCatching {
                     transact("grantDevicePermission") { data ->
                         data.writeInt(1)
                         device.writeToParcel(data, 0)
                         data.writeInt(uid)
                     }
-                } catch (transient: Throwable) {
-                    log("in-process transient USB grant failed: ${describe(transient)}")
-                    false
-                }
+                }.onFailure { t ->
+                    log("in-process transient USB grant failed: ${describe(t)}")
+                }.getOrDefault(false)
             }
         }.onFailure { t ->
             log("in-process USB grant failed: ${describe(t)}")
