@@ -156,6 +156,23 @@ object BundleLoader {
         }
     }
 
+    fun loadFromFile(
+        archive: File,
+        destDir: File,
+        verifyChecksums: Boolean = true,
+        log: (String) -> Unit = {},
+    ): CodimaBundle {
+        return archive.inputStream().use { stream ->
+            loadFromStream(
+                rawStream = stream,
+                archiveName = archive.name,
+                destDir = destDir,
+                verifyChecksums = verifyChecksums,
+                log = log,
+            )
+        }
+    }
+
     fun loadFromDirectory(
         extractedDir: File,
         archiveName: String,

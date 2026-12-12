@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.codima.installer.shizuku.ShizukuState
 import io.codima.installer.usb.InstallStep
 import io.codima.installer.usb.InstallerEngine
 
@@ -78,8 +80,10 @@ private val TextMuted = Color(0xFF94A3B8)
 fun CodimaInstallerScreen(
     state: InstallerUiState,
     onPickBundle: () -> Unit,
+    onDownloadLatest: () -> Unit,
     onRefreshUsb: () -> Unit,
     onRequestUsbPermission: () -> Unit,
+    onRequestShizukuPermission: () -> Unit,
     onRunDoctor: () -> Unit,
     onRunPwnOnly: () -> Unit,
     onStartInstall: () -> Unit,
@@ -87,6 +91,7 @@ fun CodimaInstallerScreen(
     onToggleDisplayBootloader: (Boolean) -> Unit,
     onToggleSkipVerify: (Boolean) -> Unit,
     onToggleExternalInitrd: (Boolean) -> Unit,
+    onToggleAutoInstall: (Boolean) -> Unit,
     onClearLogs: () -> Unit,
 ) {
     val rootView = LocalView.current
@@ -197,6 +202,31 @@ fun CodimaInstallerScreen(
                         )
                     }
                 }
+
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onDownloadLatest,
+                    enabled = !state.isInstalling && !state.isDownloadingUpdate && !state.isLoadingBundle,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (state.isDownloadingUpdate) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = AccentBlue,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Downloading latest release...", color = Color.White)
+                    } else {
+                        Icon(Icons.Default.Download, contentDescription = null, tint = AccentBlue)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Download Latest from GitHub", color = Color.White)
+                    }
+                }
+                state.updateLabel?.let { label ->
+                    Spacer(Modifier.height(6.dp))
+                    Text("Latest release: $label", color = TextMuted, fontSize = 11.sp)
+                }
             }
 
             // 2. USB Device Card
@@ -240,6 +270,47 @@ fun CodimaInstallerScreen(
                         color = TextMuted,
                         fontSize = 12.sp,
                     )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                val shizukuColor = when (state.shizukuState) {
+                    ShizukuState.READY -> AccentGreen
+                    ShizukuState.PERMISSION_REQUIRED -> AccentAmber
+                    ShizukuState.UNAVAILABLE -> TextMuted
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(shizukuColor),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Shizuku shell access",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            when (state.shizukuState) {
+                                ShizukuState.READY -> "USB grants run as shell (uid 2000), no system prompt"
+                                ShizukuState.PERMISSION_REQUIRED -> "Shizuku is running - allow API permission"
+                                ShizukuState.UNAVAILABLE -> "Not running - start Shizuku via Wireless debugging for no-prompt USB"
+                            },
+                            color = TextMuted,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    if (state.shizukuState == ShizukuState.PERMISSION_REQUIRED) {
+                        OutlinedButton(
+                            onClick = onRequestShizukuPermission,
+                            enabled = !state.isInstalling,
+                        ) {
+                            Text("Allow", color = Color.White)
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(10.dp))
@@ -288,6 +359,14 @@ fun CodimaInstallerScreen(
                     checked = state.useDisplayBootloader,
                     enabled = !state.isInstalling && (state.bundle?.hasDisplayBootloader != false),
                     onCheckedChange = onToggleDisplayBootloader,
+                )
+                HorizontalDivider(color = CardBorder, modifier = Modifier.padding(vertical = 6.dp))
+                ToggleRow(
+                    title = "Auto-install Latest Release",
+                    subtitle = "Downloads the newest CodimaOS on launch and starts when the Apple TV appears (requires Shizuku)",
+                    checked = state.autoInstallLatest,
+                    enabled = !state.isInstalling,
+                    onCheckedChange = onToggleAutoInstall,
                 )
                 HorizontalDivider(color = CardBorder, modifier = Modifier.padding(vertical = 6.dp))
                 ToggleRow(

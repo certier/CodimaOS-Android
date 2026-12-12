@@ -6,8 +6,16 @@ Standalone Android app (no Termux or Python required) that installs and boots
 
 ## Features
 
-- **Direct bundle import**: Pick a `.tar.xz`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tar`,
-  or GitHub Actions `.zip` bundle directly from phone storage.
+- **One-tap latest release**: downloads the newest `CodimaOS-atv2-*.tar.gz` from
+  the `certier/CodimaOS` rolling release, verifies its SHA-256, and loads it.
+- **Shizuku integration**: when Shizuku is running, the app grants itself USB
+  access from a shell (uid 2000) process via `IUsbManager` — no Android USB
+  permission dialog and no repeated approvals.
+- **Auto-install mode** (default on): fetches the latest bundle on launch and
+  starts the install as soon as the Apple TV appears, as long as Shizuku access
+  is ready.
+- **Direct bundle import**: `.tar.xz`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tar`,
+  or GitHub Actions `.zip` from phone storage.
 - **Native Android USB Host + JNI reset**:
   - Live uncached USB serial descriptor check (`CPID:8930`, `SRTG:[iBoot-574.4]`, `PWND:[SHAtter]`).
   - Full **SHAtter** SecureROM DFU exploit with native `USBDEVFS_RESET` (`ioctl`) support.
@@ -16,18 +24,28 @@ Standalone Android app (no Termux or Python required) that installs and boots
 - **SHA-256 verification** against `manifest.json` (with an optional skip toggle for custom bundles).
 - **Live progress & diagnostics**: Step-by-step boot progress, USB Doctor, Pwn-Only mode, and copyable logs.
 
+## Install
+
+Download the latest APK from
+[the rolling release](https://github.com/certier/CodimaOS-Android/releases/latest)
+(`CodimaOS-Installer-release.apk`).
+
+For prompt-free USB access, install [Shizuku](https://shizuku.rikka.app/) and
+start it via **Wireless debugging** (Android 11+), then open the installer and
+allow the Shizuku permission once. Without Shizuku, Android asks for USB
+permission for each device mode.
+
 ## How to use
 
-1. Install `CodimaOS-Installer-release.apk` on your Android phone (USB OTG required).
-2. Download or copy a CodimaOS bundle (`.tar.xz` or `.tar.gz`) to your phone.
-3. Open **CodimaOS Installer** and tap **Select .tar.xz / .tar.gz Bundle**.
-4. Put your Apple TV 2 into DFU mode:
+1. Connect the Apple TV 2 to your phone with a micro-USB **data** cable + USB OTG adapter.
+2. Put the Apple TV 2 into DFU mode:
    - Unplug the Apple TV power cable.
    - Hold **Menu + Play/Pause** on the Apple Remote.
    - Reconnect power while holding both buttons for ~7 seconds until the LED flashes rapidly.
-5. Connect the Apple TV 2 to your phone with a micro-USB **data** cable + USB OTG adapter.
-6. Grant the Android USB permission prompt when asked, then tap **Install & Boot CodimaOS**.
-7. Keep the USB cable connected (AppleTV2,1 boot is tethered).
+3. Open **CodimaOS Installer**. With auto-install enabled it downloads the
+   latest bundle, grants USB through Shizuku, and starts automatically.
+4. Or choose a bundle manually, then tap **Install & Boot CodimaOS**.
+5. Keep the USB cable connected (AppleTV2,1 boot is tethered).
 
 ## Build
 

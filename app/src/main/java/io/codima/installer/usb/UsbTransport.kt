@@ -138,7 +138,10 @@ class UsbSession(
     }
 }
 
-class UsbHostController(context: Context) {
+class UsbHostController(
+    context: Context,
+    private val autoGranter: (suspend (UsbDevice) -> Boolean)? = null,
+) {
     private val appContext = context.applicationContext
     private val usbManager = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
 
@@ -200,6 +203,10 @@ class UsbHostController(context: Context) {
 
     suspend fun requestPermission(device: UsbDevice, timeoutMs: Long = 60_000L): Boolean {
         if (usbManager.hasPermission(device)) return true
+        if (autoGranter != null) {
+            val grantedByShell = runCatching { autoGranter.invoke(device) }.getOrDefault(false)
+            if (grantedByShell && usbManager.hasPermission(device)) return true
+        }
         register()
 
         val created = CompletableDeferred<Boolean>()

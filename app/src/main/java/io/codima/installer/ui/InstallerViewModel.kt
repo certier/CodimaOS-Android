@@ -15,6 +15,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.codima.installer.bundle.BundleLoader
 import io.codima.installer.bundle.CodimaBundle
+import io.codima.installer.shizuku.ShizukuController
+import io.codima.installer.shizuku.ShizukuState
+import io.codima.installer.update.UpdateRepository
 import io.codima.installer.usb.CodimaException
 import io.codima.installer.usb.DeviceInspection
 import io.codima.installer.usb.InstallOptions
@@ -32,7 +35,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
 import java.io.File
+
+private const val KEY_AUTO_INSTALL = "auto_install_latest"
+private const val KEY_LAST_SHA = "last_update_sha"
 
 data class InstallerUiState(
     val bundle: CodimaBundle? = null,
@@ -46,6 +53,10 @@ data class InstallerUiState(
     val useDisplayBootloader: Boolean = false,
     val skipVerify: Boolean = false,
     val externalInitrd: Boolean = false,
+    val shizukuState: ShizukuState = ShizukuState.UNAVAILABLE,
+    val autoInstallLatest: Boolean = false,
+    val isDownloadingUpdate: Boolean = false,
+    val updateLabel: String? = null,
     val deviceInspection: DeviceInspection = DeviceInspection(
         stateLabel = "Scanning USB...",
         vidPid = null,
@@ -59,15 +70,37 @@ data class InstallerUiState(
 
 class InstallerViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
-    private val usbHost = UsbHostController(appContext)
+    private val preferences = appContext.getSharedPreferences("codima_installer", Context.MODE_PRIVATE)
+    private val usbHost = UsbHostController(appContext) { device ->
+        ShizukuController.grantUsbPermission(appContext, device) { msg -> appendLog(msg) }
+    }
     private val engine = InstallerEngine(usbHost) {
         appContext.assets.open("SHAtter-shellcode.bin").use { it.readBytes() }
     }
 
-    private val _uiState = MutableStateFlow(InstallerUiState())
+    private val _uiState = MutableStateFlow(
+        InstallerUiState(
+            autoInstallLatest = preferences.getBoolean(KEY_AUTO_INSTALL, true),
+        )
+    )
     val uiState: StateFlow<InstallerUiState> = _uiState.asStateFlow()
 
     private var activeJob: Job? = null
+    private var autoInstallAttempted = false
+
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
+        refreshShizuku()
+        maybeAutoInstall()
+    }
+
+    private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
+        refreshShizuku()
+        maybeAutoInstall()
+    }
+
+    private val shizukuBinderDeadListener = Shizuku.OnBinderDeadListener {
+        _uiState.update { it.copy(shizukuState = ShizukuState.UNAVAILABLE) }
+    }
 
     private val usbAttachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -142,6 +175,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 appendLog("USB permission request failed: ${it.message ?: it.javaClass.simpleName}")
             }
             refreshUsbStatus()
+            maybeAutoInstall()
         }
     }
 
@@ -157,13 +191,23 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             filter,
             ContextCompat.RECEIVER_EXPORTED,
         )
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
+        runCatching { Shizuku.addBinderReceivedListenerSticky(shizukuBinderReceivedListener) }
+        runCatching { Shizuku.addBinderDeadListener(shizukuBinderDeadListener) }
         appendLog("CodimaOS Android Installer ready (JNI USB reset: ${if (NativeUsb.isLoaded) "active" else "fallback"})")
+        refreshShizuku()
         tryRestoreCachedBundle()
         refreshUsbStatus()
+        if (_uiState.value.autoInstallLatest) {
+            downloadLatest()
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
+        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
+        runCatching { Shizuku.removeBinderReceivedListener(shizukuBinderReceivedListener) }
+        runCatching { Shizuku.removeBinderDeadListener(shizukuBinderDeadListener) }
         runCatching { appContext.unregisterReceiver(usbAttachReceiver) }
         usbHost.unregister()
     }
@@ -186,7 +230,16 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     verifyChecksums = !_uiState.value.skipVerify,
                 ) { msg -> appendLog(msg) }
             }.onSuccess { bundle ->
-                _uiState.update { it.copy(bundle = bundle, errorMessage = null) }
+                _uiState.update {
+                    it.copy(
+                        bundle = bundle,
+                        errorMessage = null,
+                        useDisplayBootloader = bundle.hasDisplayBootloader,
+                    )
+                }
+                if (!_uiState.value.autoInstallLatest) {
+                    maybeAutoInstall()
+                }
             }
         }
     }
@@ -214,6 +267,126 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             val granted = usbHost.requestPermission(dev)
             appendLog(if (granted) "USB permission granted" else "USB permission denied")
             refreshUsbStatus()
+        }
+    }
+
+    fun refreshShizuku() {
+        val shizukuState = ShizukuController.state
+        _uiState.update { it.copy(shizukuState = shizukuState) }
+    }
+
+    fun requestShizukuPermission() {
+        if (!ShizukuController.isAvailable) {
+            appendLog("Shizuku is not running; install and start Shizuku first")
+            refreshShizuku()
+            return
+        }
+        val requested = ShizukuController.requestPermission()
+        appendLog(
+            if (requested) "Shizuku permission requested"
+            else "could not request Shizuku permission"
+        )
+    }
+
+    fun setAutoInstallLatest(enabled: Boolean) {
+        preferences.edit().putBoolean(KEY_AUTO_INSTALL, enabled).apply()
+        _uiState.update { it.copy(autoInstallLatest = enabled) }
+        if (!enabled) return
+        if (_uiState.value.bundle == null) {
+            downloadLatest()
+        } else {
+            maybeAutoInstall()
+        }
+    }
+
+    fun downloadLatest() {
+        val current = _uiState.value
+        if (current.isInstalling || current.isDownloadingUpdate || current.isLoadingBundle) return
+        _uiState.update {
+            it.copy(
+                isDownloadingUpdate = true,
+                isLoadingBundle = true,
+                errorMessage = null,
+                installSucceeded = false,
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val update = UpdateRepository.fetchLatest { appendLog(it) }
+                _uiState.update {
+                    it.copy(updateLabel = "${update.versionLabel} (${update.tag})")
+                }
+                val cachedLatest = preferences.getString(KEY_LAST_SHA, null) == update.sha256
+                val bundle = if (cachedLatest && bundleCacheDirHasManifest()) {
+                    appendLog("cached bundle already matches the latest release")
+                    BundleLoader.loadFromDirectory(
+                        extractedDir = bundleCacheDir(),
+                        archiveName = update.assetName,
+                        verifyChecksums = !_uiState.value.skipVerify,
+                        log = { appendLog(it) },
+                    )
+                } else {
+                    val archive = UpdateRepository.download(appContext, update) { appendLog(it) }
+                    BundleLoader.loadFromFile(
+                        archive = archive,
+                        destDir = bundleCacheDir(),
+                        verifyChecksums = !_uiState.value.skipVerify,
+                        log = { appendLog(it) },
+                    ).also {
+                        preferences.edit().putString(KEY_LAST_SHA, update.sha256).apply()
+                    }
+                }
+                archiveNameFile().writeText(bundle.archiveName)
+                _uiState.update {
+                    it.copy(
+                        bundle = bundle,
+                        isLoadingBundle = false,
+                        isDownloadingUpdate = false,
+                        errorMessage = null,
+                        useDisplayBootloader = bundle.hasDisplayBootloader,
+                    )
+                }
+                maybeAutoInstall()
+            } catch (t: Throwable) {
+                val msg = t.message ?: t.javaClass.simpleName
+                appendLog("latest update failed: $msg")
+                _uiState.update {
+                    it.copy(
+                        isLoadingBundle = false,
+                        isDownloadingUpdate = false,
+                        errorMessage = msg,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun bundleCacheDirHasManifest(): Boolean {
+        val dir = bundleCacheDir()
+        if (File(dir, "manifest.json").isFile) return true
+        return dir.listFiles()?.any { it.isDirectory && File(it, "manifest.json").isFile } == true
+    }
+
+    private fun maybeAutoInstall() {
+        val state = _uiState.value
+        if (!state.autoInstallLatest) return
+        if (state.isInstalling || state.isDownloadingUpdate || state.bundle == null) return
+        if (state.shizukuState != ShizukuState.READY) {
+            appendLog("auto-install waiting for Shizuku access")
+            return
+        }
+        if (autoInstallAttempted) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val info = engine.inspectConnectedAppleTv { appendLog(it) }
+            _uiState.update { it.copy(deviceInspection = info) }
+            if (info.vidPid == null) {
+                appendLog("auto-install armed: connect the Apple TV in DFU mode")
+                return@launch
+            }
+            if (_uiState.value.isInstalling) return@launch
+            autoInstallAttempted = true
+            appendLog("auto-install starting (${info.stateLabel})")
+            startInstall()
         }
     }
 
@@ -251,11 +424,13 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 } ?: throw CodimaException("Could not open selected file: $displayName")
 
                 archiveNameFile().writeText(displayName)
+                preferences.edit().remove(KEY_LAST_SHA).apply()
                 _uiState.update {
                     it.copy(
                         bundle = bundle,
                         isLoadingBundle = false,
                         errorMessage = null,
+                        useDisplayBootloader = bundle.hasDisplayBootloader,
                     )
                 }
             } catch (t: Throwable) {

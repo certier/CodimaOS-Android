@@ -37,8 +37,10 @@ class MainActivity : ComponentActivity() {
                     onPickBundle = {
                         pickerLauncher.launch(arrayOf("*/*"))
                     },
+                    onDownloadLatest = { viewModel.downloadLatest() },
                     onRefreshUsb = { viewModel.refreshUsbStatus() },
                     onRequestUsbPermission = { viewModel.requestUsbPermission() },
+                    onRequestShizukuPermission = { viewModel.requestShizukuPermission() },
                     onRunDoctor = { viewModel.runDoctor() },
                     onRunPwnOnly = { viewModel.runPwnOnly() },
                     onStartInstall = { viewModel.startInstall() },
@@ -46,6 +48,7 @@ class MainActivity : ComponentActivity() {
                     onToggleDisplayBootloader = { viewModel.setDisplayBootloader(it) },
                     onToggleSkipVerify = { viewModel.setSkipVerify(it) },
                     onToggleExternalInitrd = { viewModel.setExternalInitrd(it) },
+                    onToggleAutoInstall = { viewModel.setAutoInstallLatest(it) },
                     onClearLogs = { viewModel.clearLogs() },
                 )
             }
