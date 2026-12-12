@@ -245,6 +245,25 @@ object ShizukuController {
         }.getOrDefault(false)
     }
 
+    suspend fun dumpUsbService(): String = withContext(Dispatchers.IO) {
+        check(isGranted) { "Shizuku API permission is not granted" }
+        val process = startShellProcess("/system/bin/dumpsys usb")
+        try {
+            val output = kotlinx.coroutines.withTimeout(10_000L) {
+                process.inputStream.bufferedReader().use { it.readText() }
+            }
+            val exitCode = runCatching { process.exitValue() }.getOrDefault(0)
+            if (exitCode != 0) {
+                val error = runCatching { process.errorStream.bufferedReader().readText() }
+                    .getOrDefault("")
+                error("dumpsys usb exited with $exitCode: ${error.take(500)}")
+            }
+            output.take(12_000)
+        } finally {
+            runCatching { process.destroy() }
+        }
+    }
+
     private fun startShellProcess(command: String): ShizukuRemoteProcess {
         val method = try {
             Shizuku::class.java.getDeclaredMethod(
