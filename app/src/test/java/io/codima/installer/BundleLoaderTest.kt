@@ -80,6 +80,19 @@ class BundleLoaderTest {
         return baos.toByteArray()
     }
 
+    private fun makeTarWithEntryCount(count: Int): ByteArray {
+        val baos = ByteArrayOutputStream()
+        TarArchiveOutputStream(baos).use { tar ->
+            repeat(count) { index ->
+                val entry = TarArchiveEntry("entry-$index")
+                entry.size = 0L
+                tar.putArchiveEntry(entry)
+                tar.closeArchiveEntry()
+            }
+        }
+        return baos.toByteArray()
+    }
+
     @Test
     fun loadsTarXzBundleAndCombinesKernelDtb() {
         val tarBytes = makeTarBytes(buildSampleFiles())
@@ -136,6 +149,17 @@ class BundleLoaderTest {
             verifyChecksums = true,
         )
         assertEquals("AppleTV2,1", bundle.manifest.device)
+    }
+
+    @Test(expected = CodimaException::class)
+    fun rejectsArchiveWithTooManyEntries() {
+        val tarBytes = makeTarWithEntryCount(BundleLoader.MAX_ARCHIVE_ENTRIES + 1)
+        BundleLoader.loadFromStream(
+            rawStream = ByteArrayInputStream(tarBytes),
+            archiveName = "too-many-entries.tar",
+            destDir = File(tempFolder.root, "out-too-many-entries"),
+            verifyChecksums = false,
+        )
     }
 
     @Test(expected = CodimaException::class)

@@ -10,6 +10,7 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
@@ -110,6 +111,18 @@ class CodimaBundle(
 }
 
 object BundleLoader {
+    internal const val MAX_ARCHIVE_INPUT_BYTES = 256L * 1024L * 1024L
+    internal const val MAX_TOTAL_EXTRACTED_BYTES = 512L * 1024L * 1024L
+    internal const val MAX_SINGLE_FILE_BYTES = 256L * 1024L * 1024L
+    internal const val MAX_ARCHIVE_ENTRIES = 4096
+    private const val MAX_MANIFEST_BYTES = 2L * 1024L * 1024L
+
+    private data class ExtractionBudget(
+        var entries: Int = 0,
+        var totalBytes: Long = 0L,
+        val paths: MutableSet<String> = mutableSetOf(),
+    )
+
     private val XZ_MAGIC = byteArrayOf(0xFD.toByte(), 0x37, 0x7A, 0x58, 0x5A, 0x00)
     private val GZ_MAGIC = byteArrayOf(0x1F, 0x8B.toByte())
     private val BZ2_MAGIC = byteArrayOf(0x42, 0x5A, 0x68)
@@ -187,6 +200,9 @@ object BundleLoader {
             )
         }
 
+        if (manifestFile.length() > MAX_MANIFEST_BYTES) {
+            throw CodimaException("Bundle manifest is unexpectedly large (> 2 MiB)")
+        }
         val manifest = parseManifest(manifestFile.readText())
         validateBundleIdentity(manifest)
         val requiredFiles = validateRequiredBundleFiles(root, manifest)
@@ -288,13 +304,86 @@ object BundleLoader {
         return subDirs.firstOrNull { File(it, "manifest.json").isFile } ?: dir
     }
 
+    private fun registerEntry(budget: ExtractionBudget, path: String) {
+        budget.entries++
+        if (budget.entries > MAX_ARCHIVE_ENTRIES) {
+            throw CodimaException(
+                "Bundle contains too many archive entries (limit $MAX_ARCHIVE_ENTRIES)"
+            )
+        }
+        if (!budget.paths.add(path)) {
+            throw CodimaException("Duplicate path in bundle archive: $path")
+        }
+    }
+
+    private fun copyEntryBounded(
+        input: InputStream,
+        output: OutputStream,
+        path: String,
+        budget: ExtractionBudget,
+    ) {
+        val buffer = ByteArray(64 * 1024)
+        var fileBytes = 0L
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            if (count == 0) continue
+            val amount = count.toLong()
+            if (fileBytes > MAX_SINGLE_FILE_BYTES - amount) {
+                throw CodimaException("Bundle entry exceeds the per-file extraction limit: $path")
+            }
+            if (budget.totalBytes > MAX_TOTAL_EXTRACTED_BYTES - amount) {
+                throw CodimaException("Bundle exceeds the total extracted-size limit (512 MiB)")
+            }
+            output.write(buffer, 0, count)
+            fileBytes += amount
+            budget.totalBytes += amount
+        }
+    }
+
+    private class BoundedInputStream(
+        input: InputStream,
+        private val maxBytes: Long,
+    ) : FilterInputStream(input) {
+        private var bytesRead = 0L
+
+        override fun read(): Int {
+            val value = super.read()
+            if (value >= 0) {
+                if (bytesRead >= maxBytes) {
+                    throw CodimaException("Bundle archive exceeds the compressed input limit")
+                }
+                bytesRead++
+            }
+            return value
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
+            val remaining = maxBytes - bytesRead
+            if (remaining <= 0L) {
+                val extra = super.read()
+                if (extra < 0) return -1
+                throw CodimaException("Bundle archive exceeds the compressed input limit")
+            }
+            val allowed = minOf(length.toLong(), remaining).toInt()
+            val count = super.read(buffer, offset, allowed)
+            if (count > 0) bytesRead += count.toLong()
+            return count
+        }
+    }
+
     private fun extractArchive(
         rawStream: InputStream,
         nameHint: String,
         destDir: File,
         log: (String) -> Unit,
+        budget: ExtractionBudget = ExtractionBudget(),
     ) {
-        val buffered = BufferedInputStream(rawStream, 64 * 1024)
+        val buffered = BufferedInputStream(
+            BoundedInputStream(rawStream, MAX_ARCHIVE_INPUT_BYTES),
+            64 * 1024,
+        )
         buffered.mark(16)
         val magic = ByteArray(6)
         val read = buffered.read(magic)
@@ -304,23 +393,23 @@ object BundleLoader {
         when {
             startsWith(magic, read, ZIP_MAGIC) || lower.endsWith(".zip") -> {
                 log("unpacking ZIP container: $nameHint")
-                extractZipOrNested(buffered, destDir, log)
+                extractZipOrNested(buffered, destDir, log, budget)
             }
             startsWith(magic, read, XZ_MAGIC) || lower.endsWith(".tar.xz") || lower.endsWith(".txz") -> {
                 log("unpacking .tar.xz bundle: $nameHint")
-                XZInputStream(buffered).use { xz -> extractTar(xz, destDir) }
+                XZInputStream(buffered).use { xz -> extractTar(xz, destDir, budget) }
             }
             startsWith(magic, read, GZ_MAGIC) || lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> {
                 log("unpacking .tar.gz bundle: $nameHint")
-                GzipCompressorInputStream(buffered).use { gz -> extractTar(gz, destDir) }
+                GzipCompressorInputStream(buffered).use { gz -> extractTar(gz, destDir, budget) }
             }
             startsWith(magic, read, BZ2_MAGIC) || lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") -> {
                 log("unpacking .tar.bz2 bundle: $nameHint")
-                BZip2CompressorInputStream(buffered).use { bz -> extractTar(bz, destDir) }
+                BZip2CompressorInputStream(buffered).use { bz -> extractTar(bz, destDir, budget) }
             }
             else -> {
                 log("unpacking .tar bundle: $nameHint")
-                extractTar(buffered, destDir)
+                extractTar(buffered, destDir, budget)
             }
         }
     }
@@ -329,6 +418,7 @@ object BundleLoader {
         input: InputStream,
         destDir: File,
         log: (String) -> Unit,
+        budget: ExtractionBudget,
     ) {
         ZipInputStream(input).use { zip ->
             while (true) {
@@ -339,28 +429,32 @@ object BundleLoader {
                     continue
                 }
                 val lower = clean.lowercase()
-                if (!entry.isDirectory && (
-                        lower.endsWith(".tar.xz") ||
-                            lower.endsWith(".txz") ||
-                            lower.endsWith(".tar.gz") ||
-                            lower.endsWith(".tgz") ||
-                            lower.endsWith(".tar.bz2") ||
-                            lower.endsWith(".tar")
-                        )
-                ) {
+                val nestedArchive = !entry.isDirectory && (
+                    lower.endsWith(".tar.xz") ||
+                        lower.endsWith(".txz") ||
+                        lower.endsWith(".tar.gz") ||
+                        lower.endsWith(".tgz") ||
+                        lower.endsWith(".tar.bz2") ||
+                        lower.endsWith(".tar")
+                    )
+                registerEntry(budget, clean)
+                if (nestedArchive) {
                     log("found nested archive inside ZIP: $clean")
-                    // The nested decompressor closes its input when extraction finishes.
-                    // Keep the parent ZipInputStream open so closeEntry()/nextEntry remain valid.
-                    extractArchive(NonClosingInputStream(zip), clean, destDir, log)
+                    extractArchive(NonClosingInputStream(zip), clean, destDir, log, budget)
                     zip.closeEntry()
                     return
                 }
+
                 val outFile = safeChild(destDir, clean)
                 if (entry.isDirectory) {
-                    outFile.mkdirs()
+                    if (!outFile.exists() && !outFile.mkdirs()) {
+                        throw CodimaException("Could not create bundle directory: $clean")
+                    }
                 } else {
                     outFile.parentFile?.mkdirs()
-                    outFile.outputStream().use { out -> zip.copyTo(out) }
+                    outFile.outputStream().use { out ->
+                        copyEntryBounded(zip, out, clean, budget)
+                    }
                 }
                 zip.closeEntry()
             }
@@ -371,21 +465,31 @@ object BundleLoader {
         override fun close() = Unit
     }
 
-    private fun extractTar(input: InputStream, destDir: File) {
+    private fun extractTar(
+        input: InputStream,
+        destDir: File,
+        budget: ExtractionBudget,
+    ) {
         TarArchiveInputStream(input).use { tar ->
             while (true) {
                 val entry = tar.nextEntry ?: break
-                if (entry.isSymbolicLink || entry.isLink) {
-                    throw CodimaException("Links are not allowed in bundle: ${entry.name}")
-                }
                 val clean = sanitizeEntryPath(entry.name)
                 if (clean.isEmpty()) continue
-                val outFile = safeChild(destDir, clean)
+                registerEntry(budget, clean)
                 if (entry.isDirectory) {
-                    outFile.mkdirs()
+                    val outDir = safeChild(destDir, clean)
+                    if (!outDir.exists() && !outDir.mkdirs()) {
+                        throw CodimaException("Could not create bundle directory: $clean")
+                    }
                 } else {
+                    if (!entry.isFile) {
+                        throw CodimaException("Unsupported special file in bundle archive: $clean")
+                    }
+                    val outFile = safeChild(destDir, clean)
                     outFile.parentFile?.mkdirs()
-                    outFile.outputStream().use { out -> tar.copyTo(out) }
+                    outFile.outputStream().use { out ->
+                        copyEntryBounded(tar, out, clean, budget)
+                    }
                 }
             }
         }
@@ -441,6 +545,9 @@ object BundleLoader {
         val filesObj = obj.optJSONObject("files")
         val files = linkedMapOf<String, String>()
         if (filesObj != null) {
+            if (filesObj.length() > MAX_ARCHIVE_ENTRIES) {
+                throw CodimaException("Bundle manifest contains too many file checksums")
+            }
             val keys = filesObj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
