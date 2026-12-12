@@ -49,8 +49,6 @@ object UsbGrantMain {
                 .getMethod("asInterface", IBinder::class.java)
                 .invoke(null, binder)
                 ?: error("IUsbManager unavailable")
-            invocationTarget = manager
-
             // Android 17 changed grantDevicePermission from
             // (UsbDevice, uid) to (UsbDevice, packageName, uid, isPersistent).
             // Resolve the method on the IUsbManager interface so this works
@@ -67,6 +65,7 @@ object UsbGrantMain {
             )
             if (modernGrant != null) {
                 invokeMethod(
+                    manager,
                     modernGrant,
                     arrayOf<Any?>(device, packageName, uid, true),
                 )
@@ -135,24 +134,16 @@ object UsbGrantMain {
     ) {
         val method = findMethod(manager, name, parameterTypes)
             ?: error("IUsbManager.$name with the requested signature is unavailable")
-        invokeMethod(method, arguments)
+        invokeMethod(manager, method, arguments)
     }
 
-    private fun invokeMethod(method: Method, arguments: Array<Any?>) {
+    private fun invokeMethod(manager: Any, method: Method, arguments: Array<Any?>) {
         try {
-            method.invoke(nullSafeTarget(method), *arguments)
+            method.invoke(manager, *arguments)
         } catch (e: InvocationTargetException) {
             throw e.targetException ?: e
         }
     }
-
-    private fun nullSafeTarget(method: Method): Any? {
-        // Interface methods must be invoked on the current IUsbManager proxy.
-        return invocationTarget
-            ?: throw IllegalStateException("IUsbManager invocation target is unavailable")
-    }
-
-    private var invocationTarget: Any? = null
 
     private fun findMethod(
         manager: Any,
