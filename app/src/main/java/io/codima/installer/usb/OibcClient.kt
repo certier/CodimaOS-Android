@@ -15,7 +15,7 @@ class OibcClient private constructor(
     private val usbInterface: UsbInterface,
     private val epOut: UsbEndpoint,
     private val epIn: UsbEndpoint,
-    private val timeoutMs: Int = 5000,
+    private val timeoutMs: Int = 20_000,
 ) : AutoCloseable {
 
     companion object {
